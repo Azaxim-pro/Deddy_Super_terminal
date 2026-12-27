@@ -6,6 +6,21 @@ interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
 }
 
+// Capture the browser install event as early as possible (module scope, before
+// React mounts) so a prompt fired during boot is never missed.
+let capturedInstallEvent: BeforeInstallPromptEvent | null = null;
+const INSTALL_AVAILABLE_EVENT = 'pm:pwa-install-available';
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', (event: Event) => {
+    event.preventDefault();
+    if (!capturedInstallEvent) {
+      capturedInstallEvent = event as BeforeInstallPromptEvent;
+      window.dispatchEvent(new CustomEvent(INSTALL_AVAILABLE_EVENT));
+    }
+  });
+}
+
 const DISMISS_STORAGE_KEY = 'pm_pwa_install_dismissed_at';
 const DISMISS_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
@@ -13,10 +28,17 @@ function detectInstalledMode(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
-    const isFullscreenMode = window.matchMedia('(display-mode: fullscreen)').matches;
+    const isMinimalUi = window.matchMedia('(display-mode: minimal-ui)').matches;
+    // NB: (display-mode: fullscreen) di beberapa engine juga match ketika page
+    // masuk fullscreen via Fullscreen API (bukan karena app ter-install).
+    // Guard dengan cek fullscreenElement aktif agar toggle "Layar Penuh"
+    // di dalam app tidak salah mengubah status ter-install.
+    const isFullscreenMode =
+      window.matchMedia('(display-mode: fullscreen)').matches &&
+      !Boolean(getFullscreenElement());
     const isIOSStandalone =
       Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
-    return isStandalone || isFullscreenMode || isIOSStandalone;
+    return isStandalone || isMinimalUi || isFullscreenMode || isIOSStandalone;
   } catch {
     return false;
   }
@@ -82,7 +104,9 @@ export interface PWAInstallState {
 }
 
 export function usePWAInstall(): PWAInstallState {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
+    () => capturedInstallEvent
+  );
   const [isInstalled, setIsInstalled] = useState<boolean>(() => detectInstalledMode());
   const [isDismissedRecently, setIsDismissedRecently] = useState<boolean>(() =>
     readIsDismissedRecently()
@@ -97,7 +121,14 @@ export function usePWAInstall(): PWAInstallState {
 
     const handleBeforeInstall = (event: Event) => {
       event.preventDefault();
+      capturedInstallEvent = event as BeforeInstallPromptEvent;
       setDeferredPrompt(event as BeforeInstallPromptEvent);
+    };
+
+    const handleInstallAvailable = () => {
+      if (capturedInstallEvent) {
+        setDeferredPrompt(capturedInstallEvent);
+      }
     };
 
     const handleAppInstalled = () => {
@@ -112,7 +143,10 @@ export function usePWAInstall(): PWAInstallState {
     };
 
     const handleDisplayModeChange = () => {
-      setIsInstalled(detectInstalledMode());
+      // Hanya media query standalone/minimal-ui yang dipantau; perubahan
+      // display-mode: fullscreen akibat Fullscreen API tidak boleh dianggap
+      // sebagai perubahan status instalasi.
+      setIsInstalled((prev) => prev || detectInstalledMode());
     };
 
     const handleFullscreenChange = () => {
@@ -120,42 +154,43 @@ export function usePWAInstall(): PWAInstallState {
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener(INSTALL_AVAILABLE_EVENT, handleInstallAvailable);
     window.addEventListener('appinstalled', handleAppInstalled);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 
     let standaloneMq: MediaQueryList | null = null;
-    let fullscreenMq: MediaQueryList | null = null;
     try {
       standaloneMq = window.matchMedia('(display-mode: standalone)');
-      fullscreenMq = window.matchMedia('(display-mode: fullscreen)');
       standaloneMq.addEventListener?.('change', handleDisplayModeChange);
-      fullscreenMq.addEventListener?.('change', handleDisplayModeChange);
     } catch {
       // Ignore unsupported matchMedia listeners
     }
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener(INSTALL_AVAILABLE_EVENT, handleInstallAvailable);
       window.removeEventListener('appinstalled', handleAppInstalled);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
       standaloneMq?.removeEventListener?.('change', handleDisplayModeChange);
-      fullscreenMq?.removeEventListener?.('change', handleDisplayModeChange);
     };
   }, []);
 
   const promptInstall = useCallback(async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
-    if (!deferredPrompt) return 'unavailable';
+    const promptEvent = deferredPrompt ?? capturedInstallEvent;
+    if (!promptEvent) return 'unavailable';
     try {
-      await deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
+      await promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      capturedInstallEvent = null;
       setDeferredPrompt(null);
       if (choice.outcome === 'accepted') {
         setIsInstalled(true);
       }
       return choice.outcome;
     } catch {
+      capturedInstallEvent = null;
       setDeferredPrompt(null);
       return 'unavailable';
     }
