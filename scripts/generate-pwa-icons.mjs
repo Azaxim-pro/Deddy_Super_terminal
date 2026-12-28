@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Generate PWA icons (PNG) from the Pro Market Terminal design, with zero
+ * Generate PWA icons (PNG) from the Deddy Super Terminal design, with zero
  * dependencies. Runs automatically before `vite build` via the `prebuild`
  * script, so deploys never need committed binary files.
  *
@@ -28,18 +28,19 @@ const LIGHT = [245, 201, 112]; // #F5C970
 const DEEP = [217, 155, 56]; // #D99B38
 const GLOW_ALPHA = 0.22;
 
-// ---------- glyph geometry in 512x512 space ----------
+// ---------- glyph geometry in 512x512 space (logo "Deddy ST") ----------
+// Monogram "D" (batang + mangkuk cincin setengah) + garis reli naik + titik emas.
 const TILE = { x0: 0, y0: 0, x1: 512, y1: 512, radius: 112 };
 const PANEL_RECT = { x0: 64, y0: 64, x1: 448, y1: 448, radius: 88 };
 const PANEL_STROKE = 20; // total stroke width
-const LINE = [
-  [144, 328],
-  [216, 240],
-  [272, 296],
-  [368, 176],
+const D_BAR = { x0: 146, y0: 166, x1: 194, y1: 346, radius: 18 }; // batang huruf D
+const BOWL = { cx: 194, cy: 256, innerR: 46, outerR: 90 }; // mangkuk: cincin setengah kanan
+const RALLY = [
+  [170, 308],
+  [294, 198],
 ];
-const LINE_WIDTH = 34;
-const DOT = { x: 368, y: 176, r: 28 };
+const RALLY_WIDTH = 26;
+const DOT = { x: 294, y: 198, r: 16 };
 const GLOW = { x: (72 / 100) * 512, y: (34 / 100) * 512, r: (52 / 100) * 512 };
 
 // ---------- PNG encoding ----------
@@ -57,8 +58,8 @@ const CRC_TABLE = (() => {
 
 function crc32(buf) {
   let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  for (let n = 0; n < buf.length; n++) {
+    c = CRC_TABLE[(c ^ buf[n]) & 0xff] ^ (c >>> 8);
   }
   return (c ^ 0xffffffff) >>> 0;
 }
@@ -129,17 +130,27 @@ function lerpColor(a, b, t) {
   ];
 }
 
-const LINE_START = LINE[0];
-const LINE_END = LINE[LINE.length - 1];
-const LINE_LEN2 =
-  (LINE_END[0] - LINE_START[0]) ** 2 + (LINE_END[1] - LINE_START[1]) ** 2;
+// Gradient glyph: light di kiri-bawah → deep di kanan-atas (ala dstGlyph SVG).
+const GLYPH_START = RALLY[0];
+const GLYPH_END = RALLY[1];
+const GLYPH_LEN2 =
+  (GLYPH_END[0] - GLYPH_START[0]) ** 2 + (GLYPH_END[1] - GLYPH_START[1]) ** 2;
 
-function lineGradientColor(px, py) {
-  const dx = LINE_END[0] - LINE_START[0];
-  const dy = LINE_END[1] - LINE_START[1];
-  let t = ((px - LINE_START[0]) * dx + (py - LINE_START[1]) * dy) / LINE_LEN2;
+function glyphGradientColor(px, py) {
+  const dx = GLYPH_END[0] - GLYPH_START[0];
+  const dy = GLYPH_END[1] - GLYPH_START[1];
+  let t = ((px - GLYPH_START[0]) * dx + (py - GLYPH_START[1]) * dy) / GLYPH_LEN2;
   t = Math.max(0, Math.min(1, t));
   return lerpColor(LIGHT, DEEP, t);
+}
+
+/** Jarak titik ke mangkuk huruf D: cincin setengah kanan (px >= cx), ujung rata
+ *  menempel batang. Di luar separuh kanan bentuknya tak ada (batang menutupi sambungan). */
+function sdBowl(px, py) {
+  const d = Math.hypot(px - BOWL.cx, py - BOWL.cy);
+  const half = (BOWL.outerR - BOWL.innerR) / 2;
+  const ring = Math.abs(d - (BOWL.innerR + BOWL.outerR) / 2) - half;
+  return px >= BOWL.cx ? ring : Math.abs(BOWL.cx - px);
 }
 
 function composite(dst, src, alpha) {
@@ -169,7 +180,7 @@ function sampleScene(x, y, variant) {
   out[2] = DARK[2];
   out[3] = 1;
 
-  // 2. Amber glow (radial fade, like the pmGlow gradient)
+  // 2. Amber glow (radial fade, like the dstGlow gradient)
   const gd = Math.hypot(x - GLOW.x, y - GLOW.y) / GLOW.r;
   if (gd < 1) {
     composite(out, AMBER, GLOW_ALPHA * (1 - gd));
@@ -183,26 +194,29 @@ function sampleScene(x, y, variant) {
     gy = (y - 51.2) / 0.8;
   }
 
-  // 3a. Inner panel fill, then stroke on top (matches SVG paint order)
+  // 3a. Inner panel fill, then stroke ring on top (matches SVG paint order).
+  // NB: cincin garis tepi hanya di dekat keliling (|sd| <= setengah tebal stroke);
+  // kondisi `sd <= stroke/2` saja akan menimpa SELURUH panel dengan emas.
   const panelDist = sdRoundRect(gx, gy, PANEL_RECT);
   if (panelDist <= 0) {
     composite(out, PANEL, 1);
   }
-  if (panelDist <= PANEL_STROKE / 2) {
+  if (Math.abs(panelDist) <= PANEL_STROKE / 2) {
     composite(out, AMBER, 1);
   }
 
-  // 3b. Chart polyline (gradient light->deep along the path)
-  for (let i = 0; i < LINE.length - 1; i++) {
-    const [ax, ay] = LINE[i];
-    const [bx, by] = LINE[i + 1];
-    if (distToSegment(gx, gy, ax, ay, bx, by) <= LINE_WIDTH / 2) {
-      composite(out, lineGradientColor(gx, gy), 1);
-      break;
-    }
+  // 3b. Monogram "D" Deddy ST: batang + mangkuk
+  if (sdRoundRect(gx, gy, D_BAR) <= 0) {
+    composite(out, glyphGradientColor(gx, gy), 1);
+  }
+  if (sdBowl(gx, gy) <= 0) {
+    composite(out, glyphGradientColor(gx, gy), 1);
   }
 
-  // 3c. End dot
+  // 3c. Garis reli + titik emas
+  if (distToSegment(gx, gy, RALLY[0][0], RALLY[0][1], RALLY[1][0], RALLY[1][1]) <= RALLY_WIDTH / 2) {
+    composite(out, glyphGradientColor(gx, gy), 1);
+  }
   if (Math.hypot(gx - DOT.x, gy - DOT.y) <= DOT.r) {
     composite(out, LIGHT, 1);
   }
