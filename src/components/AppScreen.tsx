@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import {
   Activity,
+  ArrowLeftRight,
   BarChart3,
   Clock3,
   Crosshair,
@@ -10,7 +11,6 @@ import {
   Maximize2,
   MoreHorizontal,
   Search,
-  Sparkles,
   Star,
   User as UserIcon,
   Wallet,
@@ -61,8 +61,13 @@ export interface AppScreenProps {
   openPaperOrdersCount: number;
   openPaperOrders: PaperOrder[];
   setIsQuickActionsOpen: Dispatch<SetStateAction<boolean>>;
-  openAssetSearch: (mode: 'assets' | 'chart', provider?: 'binance' | 'all_fin' | FinSourceId) => void;
-  searchProvider: 'binance' | 'all_fin' | FinSourceId;
+  openAssetSearch: (
+    mode: 'assets' | 'chart',
+    provider?: 'global' | 'binance' | FinSourceId,
+    initialQuery?: string,
+  ) => void;
+  searchProvider: 'global' | 'binance' | FinSourceId;
+  searchInitialQuery: string;
   symbol: string;
   finInstrument: FinInstrument | null;
   setFinInstrument: Dispatch<SetStateAction<FinInstrument | null>>;
@@ -197,6 +202,7 @@ export function AppScreen(props: AppScreenProps) {
     setIsQuickActionsOpen,
     openAssetSearch,
     searchProvider,
+    searchInitialQuery,
     symbol,
     finInstrument,
     setFinInstrument,
@@ -360,9 +366,8 @@ export function AppScreen(props: AppScreenProps) {
             <button
               type="button"
               onClick={() => {
-                // pencarian aset langsung dari Chart – modal ringkas
-                // kosong tanpa pengelompokan; hasil menyertakan nama penyedia.
-                openAssetSearch('chart');
+                // Pencarian aset global lintas seluruh 21 API publik
+                openAssetSearch('chart', 'global', '');
               }}
               title="Ganti aset – cari dari seluruh 21 API publik tanpa key"
               aria-label="Cari aset untuk chart"
@@ -493,13 +498,13 @@ export function AppScreen(props: AppScreenProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-8 sm:flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 w-full sm:w-auto shrink-0">
             <button
               type="button"
               onClick={() => setIsEngineInfoOpen(true)}
               title="Info Engine, Tukar Vela ↔ Klasik & Status 21 API Publik"
               aria-label="Info Engine & API"
-              className="h-10 sm:w-10 flex items-center justify-center rounded-xl bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border border-[#EAB354]/30 text-[#F5C970] transition-colors"
+              className="h-10 w-10 flex items-center justify-center rounded-xl bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border border-[#EAB354]/30 text-[#F5C970] transition-colors shrink-0"
             >
               <Info className="w-4 h-4 shrink-0" />
             </button>
@@ -511,22 +516,25 @@ export function AppScreen(props: AppScreenProps) {
               }
               title={
                 chartEngine === 'vela'
-                  ? 'Engine: Vela™ (70+ indikator, alat menggambar lengkap, 21 API publik). Klik untuk chart Klasik.'
-                  : 'Engine: Klasik (overlay order & struktur pasar). Klik untuk Vela™ Engine.'
+                  ? 'Engine aktif: Vela™ — klik untuk swap engine ke Klasik'
+                  : 'Engine aktif: Klasik — klik untuk swap engine ke Vela™'
               }
-              aria-label={`Engine chart: ${chartEngine === 'vela' ? 'Vela' : 'Klasik'}`}
+              aria-label={`swap engine (aktif: ${chartEngine === 'vela' ? 'Vela' : 'Klasik'})`}
               aria-pressed={chartEngine === 'vela'}
-              className={`pm-btn-labeled h-10 sm:w-10 flex items-center justify-center gap-1 rounded-xl border transition-colors ${
+              data-swap-engine-btn
+              className={`h-10 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                 chartEngine === 'vela'
                   ? 'bg-[#D99B38]/18 border-[#EAB354]/50 text-[#F5C970] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                  : 'bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border-white/[0.1] text-stone-400'
+                  : 'bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border-white/[0.15] text-[#F2F0EB]'
               }`}
             >
-              <Sparkles className={`w-4 h-4 shrink-0 ${chartEngine === 'vela' ? 'text-[#F5C970]' : 'text-stone-400'}`} />
-              <span className="text-[9px] font-bold tracking-wider hidden lg:block">
-                {chartEngine === 'vela' ? 'VST' : 'KL'}
+              <ArrowLeftRight className={`w-3.5 h-3.5 shrink-0 ${chartEngine === 'vela' ? 'text-[#F5C970]' : 'text-[#EAB354]'}`} />
+              <span className="text-[11px] font-bold tracking-wide lowercase whitespace-nowrap">
+                swap engine
               </span>
-              <span className="pm-btn-label hidden" aria-hidden="true">Engine Vela</span>
+              <span className="hidden xl:inline text-[10px] font-mono uppercase text-stone-400">
+                {chartEngine === 'vela' ? 'Vela' : 'Klasik'}
+              </span>
             </button>
 
             <button
@@ -537,7 +545,7 @@ export function AppScreen(props: AppScreenProps) {
               }}
               title={`Indikator (${activeIndicators.length})`}
               aria-label={`Indikator (${activeIndicators.length})`}
-              className="pm-btn-labeled h-10 sm:w-10 flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-[#F5C970] to-[#D99B38] hover:brightness-105 active:brightness-95 text-[#0B0B0D] shadow-[0_4px_14px_rgba(217,155,56,0.28),inset_0_1px_0_rgba(255,255,255,0.35)] transition-all"
+              className="pm-btn-labeled h-10 w-10 flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-[#F5C970] to-[#D99B38] hover:brightness-105 active:brightness-95 text-[#0B0B0D] shadow-[0_4px_14px_rgba(217,155,56,0.28),inset_0_1px_0_rgba(255,255,255,0.35)] transition-all shrink-0"
             >
               <Layers className="w-4 h-4 shrink-0" />
               <span className="pm-btn-label hidden" aria-hidden="true">Indikator</span>
@@ -548,7 +556,7 @@ export function AppScreen(props: AppScreenProps) {
               onClick={() => setIsCandleColorOpen(true)}
               title="Warna Candle"
               aria-label="Warna Candle"
-              className="pm-btn-labeled h-10 sm:w-10 flex items-center justify-center gap-1.5 rounded-xl bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border border-white/[0.1] transition-colors"
+              className="pm-btn-labeled h-10 w-10 flex items-center justify-center gap-1.5 rounded-xl bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border border-white/[0.1] transition-colors shrink-0"
             >
               <span className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
                 <span
@@ -568,7 +576,7 @@ export function AppScreen(props: AppScreenProps) {
               onClick={() => navigateMainScreen('trade')}
               title={`Trade${openPaperOrdersCount > 0 ? ` (${openPaperOrdersCount} posisi aktif)` : ''}`}
               aria-label={`Trade${openPaperOrdersCount > 0 ? ` (${openPaperOrdersCount} posisi aktif)` : ''}`}
-              className={`h-10 sm:w-10 flex items-center justify-center rounded-xl border transition-colors ${
+              className={`h-10 w-10 flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
                 openPaperOrdersCount > 0
                   ? 'bg-[#22C58B]/15 hover:bg-[#22C58B]/25 border-[#22C58B]/40 text-[#22C58B]'
                   : 'bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border-white/[0.1] text-[#F2F0EB]'
@@ -584,7 +592,7 @@ export function AppScreen(props: AppScreenProps) {
               aria-label={crosshairEnabled ? 'Matikan Crosshair' : 'Aktifkan Crosshair'}
               aria-pressed={crosshairEnabled}
               data-crosshair-toggle
-              className={`h-10 sm:w-10 flex items-center justify-center rounded-xl border transition-colors ${
+              className={`h-10 w-10 flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
                 crosshairEnabled
                   ? 'bg-[#D99B38]/18 border-[#EAB354]/50 text-[#F5C970] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                   : 'bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border-white/[0.1] text-stone-400'
@@ -599,7 +607,7 @@ export function AppScreen(props: AppScreenProps) {
               onClick={handleResetChartDefault}
               title="Auto Fit · epaskan 50 candle terbaru (pas kiri-kanan-atas-bawah)"
               aria-label="Auto Fit Chart"
-              className="h-10 sm:w-10 flex items-center justify-center rounded-xl bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border border-white/[0.1] text-[#F2F0EB] transition-colors"
+              className="h-10 w-10 flex items-center justify-center rounded-xl bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border border-white/[0.1] text-[#F2F0EB] transition-colors shrink-0"
             >
               <Maximize2 className="w-4 h-4 text-[#EAB354] shrink-0" />
             </button>
@@ -613,7 +621,7 @@ export function AppScreen(props: AppScreenProps) {
                   : 'Akun Lokal & Database Perangkat'
               }
               aria-label={user ? `Akun ${user.displayName || user.email}` : 'Akun'}
-              className="h-10 sm:w-10 flex items-center justify-center rounded-xl bg-[#0B0B0D] hover:bg-white/[0.07] active:bg-white/[0.1] border border-white/[0.1] text-[#F2F0EB] transition-colors"
+              className="h-10 w-10 flex items-center justify-center rounded-xl bg-[#0B0B0D] hover:bg-white/[0.07] active:bg-white/[0.1] border border-white/[0.1] text-[#F2F0EB] transition-colors shrink-0"
             >
               {user ? (
                 (() => {
@@ -663,6 +671,7 @@ export function AppScreen(props: AppScreenProps) {
                     finInstrument={finInstrument}
                     orderLines={velaOrderLines}
                     onMarketChange={handleVelaMarketChange}
+                    onRequestGlobalSearch={(q) => openAssetSearch('chart', 'global', q ?? '')}
                   />
                 </Suspense>
               ) : (
@@ -716,7 +725,8 @@ export function AppScreen(props: AppScreenProps) {
           favorites={favoriteTargets}
           onToggleFavorite={handleToggleFavoriteAsset}
           onSelectAsset={(asset) => { handleSelectAsset(asset); navigateMainScreen('chart'); }}
-          onOpenSearch={(provider) => openAssetSearch('assets', provider)}
+          onSelectFinInstrument={(inst) => { handleSelectFinInstrument(inst); navigateMainScreen('chart'); }}
+          onOpenSearch={(provider) => openAssetSearch('assets', provider ?? 'global', '')}
           initialView={assetHomeView}
         />
       )}
@@ -758,6 +768,7 @@ export function AppScreen(props: AppScreenProps) {
           currentMarket={market}
           currentTimeframe={timeframe}
           initialProvider={searchProvider}
+          initialQuery={searchInitialQuery}
           searchMode={searchMode}
           favoriteAssets={favoriteTargets}
           onToggleFavorite={handleToggleFavoriteAsset}

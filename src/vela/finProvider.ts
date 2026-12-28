@@ -31,6 +31,7 @@ import {
 } from '../services/financialSources';
 import { isSubMinuteTf } from '../services/subMinuteAggregator';
 import { TIMEFRAME_SECONDS } from '../services/binanceApi';
+import { getGlobalMarketSnapshotSync, rankGlobalAssets } from '../services/globalMarketIndex';
 import { getAllVelaSupportedTimeframes, terminalTfToVela, velaTfToTerminal } from './marketMap';
 import { type Timeframe } from '../types/market';
 
@@ -240,6 +241,35 @@ export class DeddyFinancialProvider implements DataProvider {
   }
 
   async listSymbols(): Promise<SymbolDescriptor[]> {
+    const snap = getGlobalMarketSnapshotSync();
+    if (snap && snap.items.length > 0) {
+      const ranked = rankGlobalAssets(snap.items, '', 600);
+      const out: SymbolDescriptor[] = [];
+      for (const item of ranked) {
+        const src = item.primary;
+        if (src.sourceId === 'dukascopy') continue;
+        if (src.sourceId === 'binance') continue; // BinanceProvider already serves binance symbols
+        if (!src.finInstrument) continue;
+        const inst = src.finInstrument;
+        const volNote = item.hasVolume
+          ? `Vol $${Math.round(item.bestVolumeUsd).toLocaleString('en-US')}`
+          : 'Tanpa vol';
+        out.push({
+          ticker: `${inst.sourceId}.${inst.native}`,
+          description: `${item.displaySymbol} · ${src.sourceLabel} · ${volNote}`,
+          type:
+            item.kind === 'stock'
+              ? 'stock'
+              : item.kind === 'fx' || item.kind === 'macro'
+                ? 'forex'
+                : 'crypto',
+          prefix: 'DEDDY',
+        });
+      }
+      if (out.length > 0) return out;
+    }
+
+    // Fallback sinkron sebelum snapshot global selesai dimuat
     const out: SymbolDescriptor[] = [];
     for (const sourceId of BRIDGED_SOURCES) {
       if (sourceId === 'dukascopy') continue;
@@ -247,7 +277,7 @@ export class DeddyFinancialProvider implements DataProvider {
         const meta = FIN_SOURCE_BY_ID[sourceId];
         out.push({
           ticker: `${inst.sourceId}.${inst.native}`,
-          description: `${inst.name} · ${meta?.label ?? sourceId}`,
+          description: `${inst.name} · ${meta?.label ?? sourceId} · Tanpa vol`,
           type:
             sourceId === 'yahoo'
               ? 'stock'

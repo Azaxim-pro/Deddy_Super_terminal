@@ -788,11 +788,11 @@ async function parseJson(res: Response, sourceId?: FinSourceId): Promise<unknown
   }
 }
 
-/** GET JSON dari sumber finansial publik (tanpa key) dengan cache TTL + dedup. */
+/** GET JSON dari sumber finansial publik (tanpa key) dengan cache TTL + dedup + timeout opsional. */
 export async function finGet(
   sourceId: FinSourceId,
   path: string,
-  opts: { ttlMs?: number; bypassCache?: boolean } = {},
+  opts: { ttlMs?: number; bypassCache?: boolean; timeoutMs?: number } = {},
 ): Promise<unknown> {
   const meta = FIN_SOURCE_BY_ID[sourceId];
   if (!meta) throw new FinFetchError(`Sumber ${sourceId} tidak dikenal`);
@@ -816,11 +816,29 @@ export async function finGet(
   const job = inflightClient.get(key);
   if (job) return job;
 
+  const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 0;
+
+  const fetchWithTimeout = async (url: string): Promise<Response> => {
+    if (!timeoutMs) return fetch(url);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { signal: controller.signal });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new FinFetchError(`Batas waktu habis (${timeoutMs} ms)`, 504, sourceId);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const exec = (async (): Promise<unknown> => {
     const useProxy = (await probeFinancialProxy()) && proxyUsable !== false;
     if (useProxy) {
       const url = `/api/financial/${sourceId}${path}`;
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url);
       const data = await parseJson(res, sourceId);
       if (!res.ok) {
         const msg =
@@ -832,7 +850,7 @@ export async function finGet(
       return data;
     }
     const direct = new URL(`https://${meta.host}${meta.base}${path}`);
-    const res = await fetch(direct.toString());
+    const res = await fetchWithTimeout(direct.toString());
     const data = await parseJson(res, sourceId);
     if (!res.ok) throw new FinFetchError(`HTTP ${res.status}`, res.status, sourceId);
     return data;

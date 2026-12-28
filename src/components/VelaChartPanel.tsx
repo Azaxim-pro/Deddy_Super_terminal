@@ -44,6 +44,8 @@ export interface VelaChartPanelProps {
   orderLines: DeddyOrderLine[];
   /** Dipanggil saat user mengubah simbol/timeframe dari dalam chart Vela. */
   onMarketChange?: (ref: TerminalMarketRef) => void;
+  /** Dipanggil saat user menekan simbol / mengetik simbol di Vela agar memakai pencarian global 21 API. */
+  onRequestGlobalSearch?: (initialQuery?: string) => void;
 }
 
 export default function VelaChartPanel({
@@ -53,6 +55,7 @@ export default function VelaChartPanel({
   finInstrument,
   orderLines,
   onMarketChange,
+  onRequestGlobalSearch,
 }: VelaChartPanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<VelaWorkspace | null>(null);
@@ -60,6 +63,8 @@ export default function VelaChartPanel({
   const appliedRef = useRef<string>('');
   const changeCbRef = useRef(onMarketChange);
   changeCbRef.current = onMarketChange;
+  const searchCbRef = useRef(onRequestGlobalSearch);
+  searchCbRef.current = onRequestGlobalSearch;
   const [notice, setNotice] = useState<string | null>(null);
 
   const marketKey = (
@@ -105,6 +110,37 @@ export default function VelaChartPanel({
     });
     wsRef.current = ws;
 
+    // Arahkan pencarian simbol utama di dalam Vela (klik topbar/mobile bar/shortcut/ketik huruf)
+    // ke pencarian global 21 API yang sama dengan engine Klasik.
+    // Input Compare/indikator yang menyertakan `opts.onSelect` tetap memakai picker bawaan Vela.
+    const pickerHost = ws as unknown as {
+      symbolPicker?: {
+        open?: (query?: string, opts?: { onSelect?: (s: string) => void }) => void;
+        type?: (text: string) => void;
+      };
+    };
+    const rawPicker = pickerHost.symbolPicker;
+    const origOpen = rawPicker?.open?.bind(rawPicker);
+    const origType = rawPicker?.type?.bind(rawPicker);
+    if (rawPicker && origOpen) {
+      rawPicker.open = (query?: string, opts?: { onSelect?: (s: string) => void }) => {
+        if (!opts?.onSelect && searchCbRef.current) {
+          searchCbRef.current(typeof query === 'string' ? query : '');
+          return;
+        }
+        origOpen(query, opts);
+      };
+    }
+    if (rawPicker && origType) {
+      rawPicker.type = (text: string) => {
+        if (searchCbRef.current) {
+          searchCbRef.current(typeof text === 'string' ? text : '');
+          return;
+        }
+        origType(text);
+      };
+    }
+
     let disposed = false;
     let unsubMarket: (() => void) | null = null;
 
@@ -144,6 +180,8 @@ export default function VelaChartPanel({
 
     return () => {
       disposed = true;
+      if (rawPicker && origOpen) rawPicker.open = origOpen;
+      if (rawPicker && origType) rawPicker.type = origType;
       try {
         unsubMarket?.();
       } catch {

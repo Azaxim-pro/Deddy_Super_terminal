@@ -65,9 +65,15 @@ export interface TerminalShellState {
   setIsSearchOpen: Dispatch<SetStateAction<boolean>>;
   searchMode: 'assets' | 'chart';
   setSearchMode: Dispatch<SetStateAction<'assets' | 'chart'>>;
-  searchProvider: 'binance' | 'all_fin' | FinSourceId;
-  setSearchProvider: Dispatch<SetStateAction<'binance' | 'all_fin' | FinSourceId>>;
-  openAssetSearch: (mode: 'assets' | 'chart', provider?: 'binance' | 'all_fin' | FinSourceId) => void;
+  searchProvider: 'global' | 'binance' | FinSourceId;
+  setSearchProvider: Dispatch<SetStateAction<'global' | 'binance' | FinSourceId>>;
+  searchInitialQuery: string;
+  setSearchInitialQuery: Dispatch<SetStateAction<string>>;
+  openAssetSearch: (
+    mode: 'assets' | 'chart',
+    provider?: 'global' | 'binance' | FinSourceId,
+    initialQuery?: string,
+  ) => void;
   assetHomeView: 'all' | 'ranking' | 'providers' | 'favorites';
   setAssetHomeView: Dispatch<SetStateAction<'all' | 'ranking' | 'providers' | 'favorites'>>;
   loading: boolean;
@@ -167,11 +173,17 @@ export function useTerminalShellState(): TerminalShellState {
   // mode pencarian – 'assets' (lengkap & detail, Workspace Aset) atau
   // 'chart' (ringkas & kosong tanpa pengelompokan, langsung dari Chart).
   const [searchMode, setSearchMode] = useState<'assets' | 'chart'>('assets');
-  const [searchProvider, setSearchProvider] = useState<'binance' | 'all_fin' | FinSourceId>('binance');
+  const [searchProvider, setSearchProvider] = useState<'global' | 'binance' | FinSourceId>('global');
+  const [searchInitialQuery, setSearchInitialQuery] = useState('');
   const openAssetSearch = useCallback(
-    (mode: 'assets' | 'chart', provider: 'binance' | 'all_fin' | FinSourceId = 'binance') => {
+    (
+      mode: 'assets' | 'chart',
+      provider: 'global' | 'binance' | FinSourceId = 'global',
+      initialQuery = '',
+    ) => {
       setSearchMode(mode);
       setSearchProvider(provider);
+      setSearchInitialQuery(initialQuery);
       setIsSearchOpen(true);
     },
     [],
@@ -285,6 +297,8 @@ export function useTerminalShellState(): TerminalShellState {
     setSearchMode,
     searchProvider,
     setSearchProvider,
+    searchInitialQuery,
+    setSearchInitialQuery,
     openAssetSearch,
     assetHomeView,
     setAssetHomeView,

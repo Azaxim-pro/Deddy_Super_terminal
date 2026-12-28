@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   ArrowUpRight,
@@ -14,24 +14,29 @@ import {
 } from 'lucide-react';
 import {
   ASSET_CATEGORIES,
-  classifyAssetCategory,
-  computeMarketVolumeBreakdown,
-  estimateQuoteVolumeUsd,
-  getAssetUsdVolume,
   type AssetCategoryId,
 } from '../services/assetCategories';
 import {
-  fetchAllBinanceSymbols,
   getCachedSymbolsSync,
   subscribeAllMarketTickers,
   type MarketTickerPatch,
 } from '../services/binanceApi';
+import {
+  computeGlobalVolumeBreakdown,
+  getGlobalMarketSnapshotSync,
+  loadGlobalMarketIndex,
+  patchGlobalSnapshotWithBinanceAssets,
+  rankGlobalAssets,
+  type GlobalAssetKind,
+  type GlobalMarketSnapshot,
+  type GlobalSourceListing,
+} from '../services/globalMarketIndex';
 import type { MarketType, SymbolAsset } from '../types/market';
-
 import {
   BINANCE_OVERVIEW_META,
   FIN_SOURCES,
   GROUP_LABELS,
+  type FinInstrument,
   type FinSourceId,
 } from '../services/financialSources';
 
@@ -44,14 +49,14 @@ interface AssetHomeScreenProps {
   favorites: FavoriteAssetTarget[];
   onToggleFavorite: (symbol: string, market: MarketType) => Promise<void> | void;
   onSelectAsset: (asset: SymbolAsset) => void;
-  /** gerbang SATU-SATUNYA pencarian aset global. */
-  onOpenSearch: (provider?: 'binance' | 'all_fin' | FinSourceId) => void;
-  /** tampilan awal (mis. dibuka dari tombol Favorit di chart). */
+  onSelectFinInstrument?: (inst: FinInstrument) => void;
+  /** Gerbang pencarian aset global lintas 21 API atau filter ke penyedia tertentu. */
+  onOpenSearch: (provider?: 'global' | 'binance' | FinSourceId) => void;
   initialView?: AssetView;
 }
 
 type AssetView = 'all' | 'ranking' | 'providers' | 'favorites';
-type MarketFilter = 'all' | MarketType;
+type MarketFilter = 'all' | 'spot' | 'futures' | 'multi';
 
 const CATEGORY_TONES: Record<string, string> = {
   MAJOR: 'from-[#D99B38]/14 to-[#D99B38]/4 text-[#F5C970]',
@@ -63,6 +68,16 @@ const CATEGORY_TONES: Record<string, string> = {
   ALT_OTHER: 'from-stone-500/12 to-stone-500/4 text-stone-200',
 };
 
+const KIND_LABEL: Record<GlobalAssetKind, string> = {
+  spot: 'SPOT',
+  futures: 'PERP',
+  dex: 'DEX',
+  fx: 'FX',
+  stock: 'SAHAM',
+  macro: 'MAKRO',
+  downloader: 'LOKAL',
+};
+
 function compactUsd(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '$0';
   if (value >= 1e9) return `$${(value / 1e9).toFixed(2)}B`;
@@ -71,139 +86,103 @@ function compactUsd(value: number): string {
   return `$${value.toFixed(0)}`;
 }
 
-function displayPrice(asset: SymbolAsset): string {
-  const precision = Math.min(10, Math.max(2, asset.pricePrecision));
-  return asset.lastPrice.toLocaleString('en-US', {
-    minimumFractionDigits: Math.min(precision, asset.lastPrice < 1 ? 4 : 2),
-    maximumFractionDigits: precision,
+function displayPrice(price: number, precision: number): string {
+  if (!Number.isFinite(price) || price <= 0) return '–';
+  const p = Math.min(10, Math.max(2, precision));
+  return price.toLocaleString('en-US', {
+    minimumFractionDigits: Math.min(p, price < 1 ? 4 : 2),
+    maximumFractionDigits: p,
   });
-}
-
-function displayAssetVolume(asset: SymbolAsset): string {
-  const usd = getAssetUsdVolume(asset);
-  if (usd > 0) return compactUsd(usd);
-  if (!Number.isFinite(asset.quoteVolume) || asset.quoteVolume <= 0) return '–';
-  const value = asset.quoteVolume >= 1e6
-    ? `${(asset.quoteVolume / 1e6).toFixed(2)}M`
-    : asset.quoteVolume >= 1e3
-      ? `${(asset.quoteVolume / 1e3).toFixed(1)}K`
-      : asset.quoteVolume.toLocaleString('en-US', { maximumFractionDigits: 2 });
-  return `${value} ${asset.quoteAsset}`;
-}
-
-function applyTickerPatches(
-  assets: SymbolAsset[],
-  patches: MarketTickerPatch[],
-): SymbolAsset[] {
-  if (!patches.length || !assets.length) return assets;
-  const byKey = new Map(patches.map((p) => [`${p.market}:${p.symbol}`, p]));
-  const priceMap = new Map<string, number>();
-  for (const asset of assets) priceMap.set(`${asset.market}:${asset.symbol}`, asset.lastPrice);
-  for (const patch of patches) {
-    if (Number.isFinite(patch.lastPrice) && patch.lastPrice > 0) {
-      priceMap.set(`${patch.market}:${patch.symbol}`, patch.lastPrice);
-    }
-  }
-  let changed = false;
-  const next = assets.map((asset) => {
-    const patch = byKey.get(`${asset.market}:${asset.symbol}`);
-    if (!patch || !Number.isFinite(patch.lastPrice) || patch.lastPrice <= 0) return asset;
-    changed = true;
-    return {
-      ...asset,
-      lastPrice: patch.lastPrice,
-      priceChangePercent: patch.priceChangePercent,
-      highPrice: patch.highPrice,
-      lowPrice: patch.lowPrice,
-      volume: patch.volume,
-      quoteVolume: patch.quoteVolume,
-      quoteVolumeUsd: estimateQuoteVolumeUsd(asset.quoteAsset, patch.quoteVolume, asset.market, priceMap),
-    };
-  });
-  return changed
-    ? next.sort((a, b) => getAssetUsdVolume(b) - getAssetUsdVolume(a))
-    : assets;
 }
 
 export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
   favorites,
   onToggleFavorite,
   onSelectAsset,
+  onSelectFinInstrument,
   onOpenSearch,
   initialView = 'all',
 }) => {
-  const [assets, setAssets] = useState<SymbolAsset[]>(() => getCachedSymbolsSync('all'));
-  const assetsRef = useRef<SymbolAsset[]>(assets);
-  assetsRef.current = assets;
+  const [snapshot, setSnapshot] = useState<GlobalMarketSnapshot | null>(() =>
+    getGlobalMarketSnapshotSync(),
+  );
   const [view, setView] = useState<AssetView>(initialView);
   const [marketFilter, setMarketFilter] = useState<MarketFilter>('all');
   const [category, setCategory] = useState<AssetCategoryId>('ALL');
-  const [loading, setLoading] = useState(assets.length === 0);
+  const [loading, setLoading] = useState(() => !getGlobalMarketSnapshotSync());
   const [refreshing, setRefreshing] = useState(false);
   const [feed, setFeed] = useState<'connecting' | 'live' | 'rest' | 'offline'>('connecting');
   const [lastUpdatedAt, setLastUpdatedAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const binanceMapRef = useRef<Map<string, SymbolAsset>>(new Map());
 
-  const refresh = async (force = false) => {
+  const refresh = useCallback(async (force = false) => {
     if (force) setRefreshing(true);
     try {
-      const next = await fetchAllBinanceSymbols(force);
-      if (next.length > 0) {
-        setAssets(next);
-        setError(null);
-        setLastUpdatedAt(Date.now());
-      } else if (assetsRef.current.length === 0) {
-        setFeed('offline');
-        setError('Daftar instrumen belum tersedia. Menunggu katalog pasar...');
-      }
+      const next = await loadGlobalMarketIndex({
+        force,
+        timeoutMs: 5_000,
+        onProgress: (snap) => {
+          setSnapshot(snap);
+          if (snap.items.length > 0) setLoading(false);
+        },
+      });
+      setSnapshot(next);
+      setLastUpdatedAt(next.updatedAt);
+      setFeed(next.okSourceCount > 0 ? 'live' : 'offline');
+      setError(
+        next.okSourceCount === 0
+          ? 'Sebagian besar API belum merespons. Menampilkan katalog tersimpan.'
+          : null,
+      );
     } catch (err) {
-      const cache = getCachedSymbolsSync('all');
-      if (cache.length > 0) {
-        setAssets(cache);
-        setError('Feed pasar tidak tersedia. Menampilkan data cache terakhir.');
-      } else {
-        setFeed('offline');
-        setError(err instanceof Error ? err.message : 'Gagal mengambil daftar aset.');
-      }
+      setFeed('offline');
+      setError(err instanceof Error ? err.message : 'Gagal memuat indeks aset global.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     let alive = true;
-    void fetchAllBinanceSymbols(false)
-      .then((next) => {
-        if (!alive) return;
-        if (next.length > 0) setAssets(next);
-        setError(null);
-        setLastUpdatedAt(Date.now());
-      })
-      .catch(() => {
-        if (!alive) return;
-        const cache = getCachedSymbolsSync('all');
-        if (cache.length > 0) {
-          setAssets(cache);
-          setError('Menampilkan data cache. Feed sedang dipulihkan.');
-        } else {
-          setFeed('offline');
-          setError('Tidak ada data pasar. Periksa koneksi lalu coba lagi.');
-        }
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
+    const cachedBinance = getCachedSymbolsSync('all');
+    for (const a of cachedBinance) binanceMapRef.current.set(`${a.market}:${a.symbol}`, a);
 
-    const unsubscribe = subscribeAllMarketTickers((patches, source) => {
-      if (!alive) return;
-      setAssets((prev) => applyTickerPatches(prev, patches));
-      setFeed(source === 'ws' || source === 'sse' ? 'live' : 'rest');
-      setLastUpdatedAt(Date.now());
-    }, (mode) => {
-      if (!alive) return;
-      setFeed(mode === 'ws' || mode === 'sse' ? 'live' : mode === 'rest' ? 'rest' : 'connecting');
-    });
+    void refresh(false);
+
+    const unsubscribe = subscribeAllMarketTickers(
+      (patches: MarketTickerPatch[], source) => {
+        if (!alive) return;
+        const mutated: SymbolAsset[] = [];
+        for (const p of patches) {
+          const key = `${p.market}:${p.symbol}`;
+          const prev = binanceMapRef.current.get(key);
+          if (!prev) continue;
+          const next: SymbolAsset = {
+            ...prev,
+            lastPrice: p.lastPrice,
+            priceChangePercent: p.priceChangePercent,
+            highPrice: p.highPrice,
+            lowPrice: p.lowPrice,
+            volume: p.volume,
+            quoteVolume: p.quoteVolume,
+          };
+          binanceMapRef.current.set(key, next);
+          mutated.push(next);
+        }
+        if (mutated.length > 0) {
+          const patched = patchGlobalSnapshotWithBinanceAssets(mutated);
+          if (patched) setSnapshot(patched);
+        }
+        setFeed(source === 'ws' || source === 'sse' ? 'live' : 'rest');
+        setLastUpdatedAt(Date.now());
+      },
+      (mode) => {
+        if (!alive) return;
+        setFeed(mode === 'ws' || mode === 'sse' ? 'live' : mode === 'rest' ? 'rest' : 'connecting');
+      },
+    );
 
     const refreshTimer = window.setInterval(() => {
       void refresh(false);
@@ -213,34 +192,57 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
       unsubscribe();
       window.clearInterval(refreshTimer);
     };
-    // Intentionally initialize once. Stream is owned by this screen lifecycle.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [refresh]);
 
-  const marketAssets = useMemo(
-    () => assets.filter((asset) => marketFilter === 'all' || asset.market === marketFilter),
-    [assets, marketFilter],
-  );
+  const allGlobalItems = snapshot?.items ?? [];
+
+  const marketItems = useMemo(() => {
+    return allGlobalItems.filter((item) => {
+      if (marketFilter === 'all') return true;
+      if (marketFilter === 'spot') return item.kind === 'spot' || item.kind === 'dex';
+      if (marketFilter === 'futures') return item.kind === 'futures';
+      return item.kind === 'fx' || item.kind === 'stock' || item.kind === 'macro' || item.kind === 'downloader';
+    });
+  }, [allGlobalItems, marketFilter]);
+
   const breakdown = useMemo(
-    () => computeMarketVolumeBreakdown(marketAssets, 'all'),
-    [marketAssets],
+    () => computeGlobalVolumeBreakdown(marketItems),
+    [marketItems],
   );
+
   const rankedCategories = useMemo(
-    () => breakdown.categories.filter((item) => item.count > 0).sort((a, b) => b.volumeUsd - a.volumeUsd),
+    () => breakdown.categories.filter((item) => item.count > 0),
     [breakdown],
   );
+
   const favoriteSet = useMemo(
-    () => new Set(favorites.map((item) => `${item.market}:${item.symbol}`)),
+    () => new Set(favorites.map((item) => `${item.market}:${item.symbol.toUpperCase()}`)),
     [favorites],
   );
+
   const filteredAssets = useMemo(() => {
-    return marketAssets.filter((asset) => {
-      const favorite = favoriteSet.has(`${asset.market}:${asset.symbol}`);
-      if (view === 'favorites' && !favorite) return false;
-      if (category !== 'ALL' && classifyAssetCategory(asset.baseAsset) !== category) return false;
+    const narrowed = marketItems.filter((item) => {
+      if (view === 'favorites') {
+        const b = item.sources.find((s) => s.sourceId === 'binance');
+        if (!b) return false;
+        if (!favoriteSet.has(`${b.market}:${b.nativeSymbol.toUpperCase()}`)) return false;
+      }
+      if (category !== 'ALL' && item.category !== category) return false;
       return true;
-    }).sort((a, b) => getAssetUsdVolume(b) - getAssetUsdVolume(a));
-  }, [marketAssets, view, favoriteSet, category]);
+    });
+    // Ranking gabungan: volume terbaik dulu, aset tanpa volume strictly paling akhir.
+    return rankGlobalAssets(narrowed, '', 400);
+  }, [marketItems, view, favoriteSet, category]);
+
+  const handleOpenListing = (listing: GlobalSourceListing) => {
+    if (listing.sourceId === 'binance' && listing.binanceAsset) {
+      onSelectAsset(listing.binanceAsset);
+      return;
+    }
+    if (listing.finInstrument) {
+      onSelectFinInstrument?.(listing.finInstrument);
+    }
+  };
 
   const feedLabel = feed === 'offline' ? 'OFFLINE' : feed === 'connecting' ? 'CONNECTING' : 'LIVE';
   const updateLabel = lastUpdatedAt
@@ -254,28 +256,25 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
           <div className="pm-brand-mark"><BarChart3 size={19} /></div>
           <div className="min-w-0">
             <div className="pm-screen-kicker">DEDDY SUPER TERMINAL</div>
-            <h1>Aset</h1>
+            <h1>Aset Global</h1>
           </div>
           <div className={`pm-feed-pill ${feed === 'live' ? 'is-live' : feed === 'offline' ? 'is-offline' : ''}`}>
             {feed === 'offline' ? <WifiOff size={13} /> : <Wifi size={13} />}
             <span>{feedLabel}</span>
           </div>
-          <button type="button" className="pm-glass-icon" onClick={() => void refresh(true)} aria-label="Muat ulang aset" disabled={refreshing}>
+          <button type="button" className="pm-glass-icon" onClick={() => void refresh(true)} aria-label="Muat ulang aset global" disabled={refreshing}>
             {refreshing ? <Loader2 size={17} className="animate-spin" /> : <RefreshCw size={17} />}
           </button>
         </div>
-        {/* SATU-SATUNYA gerbang pencarian aset global. Perilaku identik
-            dengan pencarian Workspace Chart: default Top 20 volume, query → semua
-            aset relevan, daftar bergulir. */}
         <button
           type="button"
           className="pm-asset-search pm-asset-search-gate"
-          onClick={() => onOpenSearch('binance')}
-          aria-label="Buka pencarian aset global"
+          onClick={() => onOpenSearch('global')}
+          aria-label="Buka pencarian aset global lintas 21 API"
         >
           <Search size={17} />
-          <span className="pm-asset-search-gate-label">Cari aset dari 21 API publik – BTC, XAUUSD, AAPL, USDIDR…</span>
-          <span className="pm-asset-search-gate-hint">Buka</span>
+          <span className="pm-asset-search-gate-label">Cari global di 21 API – BTC, XAUUSD, AAPL, EUR/USD, CPI…</span>
+          <span className="pm-asset-search-gate-hint">Global</span>
         </button>
         <div className="pm-asset-view-tabs" role="tablist" aria-label="Tampilan aset">
           {([
@@ -292,25 +291,34 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
       <div className="pm-asset-scroll">
         <div className="pm-asset-summary-grid">
           <div className="pm-asset-summary-card">
-            <span>Instrumen aktif</span><strong>{marketAssets.length.toLocaleString('id-ID')}</strong><small>Spot + Futures</small>
+            <span>Aset unik</span>
+            <strong>{marketItems.length.toLocaleString('id-ID')}</strong>
+            <small>{snapshot ? `${snapshot.okSourceCount}/${snapshot.sources.length} API ber-volume` : 'Memuat 21 API'}</small>
           </div>
           <div className="pm-asset-summary-card">
-            <span>Volume 24 jam</span><strong>{compactUsd(breakdown.totalVolumeUsd)}</strong><small>Semua pasangan terdaftar</small>
+            <span>Volume 24h (gab.)</span>
+            <strong>{compactUsd(breakdown.totalVolumeUsd)}</strong>
+            <small>{breakdown.totalVolumeCount.toLocaleString('id-ID')} aset ber-volume</small>
           </div>
           <div className="pm-asset-summary-card">
-            <span>Naik 24 jam</span><strong>{marketAssets.filter((asset) => asset.priceChangePercent > 0).length.toLocaleString('id-ID')}</strong><small>Pair dengan perubahan positif</small>
+            <span>Tanpa volume</span>
+            <strong>{Math.max(0, breakdown.totalCount - breakdown.totalVolumeCount).toLocaleString('id-ID')}</strong>
+            <small>Diurutkan paling akhir</small>
           </div>
           <div className="pm-asset-summary-card">
-            <span>Favorit</span><strong>{favorites.length}</strong><small>Tersimpan</small>
+            <span>Favorit</span>
+            <strong>{favorites.length}</strong>
+            <small>Tersimpan</small>
           </div>
         </div>
 
         <div className="pm-asset-filter-row">
           <div className="pm-segmented">
             {([
-              ['all', 'All'],
-              ['spot', 'Spot'],
-              ['futures', 'Futures'],
+              ['all', 'Semua'],
+              ['spot', 'Spot/DEX'],
+              ['futures', 'Perp'],
+              ['multi', 'FX/Saham'],
             ] as const).map(([id, label]) => (
               <button key={id} type="button" className={marketFilter === id ? 'active' : ''} onClick={() => setMarketFilter(id)}>{label}</button>
             ))}
@@ -335,7 +343,7 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-[#F2F0EB]">{BINANCE_OVERVIEW_META.label}</span>
-                  <span className="text-[11px] font-mono text-[#EAB354]">Utama</span>
+                  <span className="text-[11px] font-mono text-[#EAB354]">Bursa</span>
                 </div>
                 <div className="text-[11px] text-stone-400">
                   {BINANCE_OVERVIEW_META.accessLabel} · {BINANCE_OVERVIEW_META.nativeTimeframes.length} TF native + 5s–30s
@@ -368,15 +376,37 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
 
         {view === 'ranking' && (
           <section className="pm-rank-section">
-            <div className="pm-section-title"><div><span>RANKING VOLUME</span><h2>Jenis aset teraktif</h2></div><ArrowDownUp size={17} /></div>
+            <div className="pm-section-title">
+              <div>
+                <span>RANKING GABUNGAN 21 API</span>
+                <h2>Jenis aset teraktif</h2>
+              </div>
+              <ArrowDownUp size={17} />
+            </div>
             <div className="pm-category-rank-list">
               {rankedCategories.map((item, index) => {
                 const tone = CATEGORY_TONES[item.id] ?? CATEGORY_TONES.ALT_OTHER;
                 return (
-                  <button key={item.id} type="button" className={`pm-category-rank-card bg-gradient-to-r ${tone}`} onClick={() => { setCategory(item.id); setView('all'); }}>
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`pm-category-rank-card bg-gradient-to-r ${tone}`}
+                    onClick={() => {
+                      setCategory(item.id);
+                      setView('all');
+                    }}
+                  >
                     <span className="pm-rank-number">{String(index + 1).padStart(2, '0')}</span>
-                    <span className="min-w-0 flex-1"><strong>{item.label}</strong><small>{item.count.toLocaleString('id-ID')} pair aktif</small></span>
-                    <span className="pm-rank-volume">{compactUsd(item.volumeUsd)}<small>{item.sharePct.toFixed(1)}% volume</small></span>
+                    <span className="min-w-0 flex-1">
+                      <strong>{item.label}</strong>
+                      <small>
+                        {item.count.toLocaleString('id-ID')} aset · {item.volumeCount.toLocaleString('id-ID')} ber-volume
+                      </small>
+                    </span>
+                    <span className="pm-rank-volume">
+                      {item.volumeUsd > 0 ? compactUsd(item.volumeUsd) : 'Tanpa vol'}
+                      <small>{item.volumeUsd > 0 ? `${item.sharePct.toFixed(1)}% volume` : 'Referensi'}</small>
+                    </span>
                     <ChevronRight size={16} />
                   </button>
                 );
@@ -386,8 +416,17 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
         )}
 
         <div className="pm-asset-section-heading">
-          <div><span>{view === 'favorites' ? 'WATCHLIST' : 'MARKET DATA'}</span><h2>{view === 'favorites' ? 'Aset favorit' : category === 'ALL' ? 'Daftar aset' : ASSET_CATEGORIES.find((item) => item.id === category)?.label}</h2></div>
-          <span className="pm-result-count">{filteredAssets.length.toLocaleString('id-ID')} pair</span>
+          <div>
+            <span>{view === 'favorites' ? 'WATCHLIST' : 'GABUNGAN 21 API'}</span>
+            <h2>
+              {view === 'favorites'
+                ? 'Aset favorit'
+                : category === 'ALL'
+                  ? 'Daftar aset terurut volume'
+                  : ASSET_CATEGORIES.find((item) => item.id === category)?.label}
+            </h2>
+          </div>
+          <span className="pm-result-count">{filteredAssets.length.toLocaleString('id-ID')} aset</span>
         </div>
         <div className="pm-category-chips">
           {ASSET_CATEGORIES.map((item) => (
@@ -395,33 +434,70 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
           ))}
         </div>
 
-        {loading && assets.length === 0 ? (
-          <div className="pm-asset-empty"><Loader2 size={22} className="animate-spin text-[#EAB354]" /><span>Memuat daftar aset...</span></div>
+        {loading && allGlobalItems.length === 0 ? (
+          <div className="pm-asset-empty"><Loader2 size={22} className="animate-spin text-[#EAB354]" /><span>Menggabungkan katalog 21 API...</span></div>
         ) : filteredAssets.length === 0 ? (
           <div className="pm-asset-empty"><Search size={22} /><strong>{view === 'favorites' ? 'Belum ada aset favorit' : 'Aset tidak ditemukan'}</strong></div>
         ) : (
           <div className="pm-asset-list">
-            {filteredAssets.slice(0, 400).map((asset, index) => {
-              const favoriteKey = `${asset.market}:${asset.symbol}`;
-              const favorite = favoriteSet.has(favoriteKey);
-              const positive = asset.priceChangePercent >= 0;
+            {filteredAssets.map((item, index) => {
+              const binanceSrc = item.sources.find((s) => s.sourceId === 'binance');
+              const favoriteKey = binanceSrc ? `${binanceSrc.market}:${binanceSrc.nativeSymbol}` : item.canonicalKey;
+              const favorite = binanceSrc ? favoriteSet.has(`${binanceSrc.market}:${binanceSrc.nativeSymbol.toUpperCase()}`) : false;
+              const positive = item.priceChangePercent >= 0;
               return (
-                <article className="pm-asset-row" key={favoriteKey}>
-                  <button type="button" className="pm-asset-open" onClick={() => onSelectAsset(asset)}>
+                <article className="pm-asset-row" key={item.canonicalKey}>
+                  <button type="button" className="pm-asset-open" onClick={() => handleOpenListing(item.primary)}>
                     <span className="pm-asset-rank">{String(index + 1).padStart(2, '0')}</span>
-                    <span className="pm-coin-avatar">{asset.baseAsset.slice(0, 1)}</span>
-                    <span className="pm-asset-identity"><strong>{asset.baseAsset}<small>/{asset.quoteAsset}</small></strong><small>{asset.market === 'spot' ? 'SPOT' : 'PERP'}</small></span>
-                    <span className="pm-asset-numbers"><strong>{displayPrice(asset)}</strong><small className={positive ? 'positive' : 'negative'}>{positive ? '+' : ''}{asset.priceChangePercent.toFixed(2)}%</small></span>
-                    <span className="pm-asset-volume"><strong>{displayAssetVolume(asset)}</strong><small>24h vol</small></span>
+                    <span className="pm-coin-avatar" style={{ borderColor: item.primary.badge }}>
+                      {item.baseAsset.slice(0, 1)}
+                    </span>
+                    <span className="pm-asset-identity">
+                      <strong>
+                        {item.displaySymbol}
+                      </strong>
+                      <small>
+                        {KIND_LABEL[item.kind]} · {item.primary.sourceLabel}
+                        {item.sources.length > 1 ? ` +${item.sources.length - 1}` : ''}
+                      </small>
+                    </span>
+                    <span className="pm-asset-numbers">
+                      <strong>{displayPrice(item.lastPrice, item.pricePrecision)}</strong>
+                      <small className={item.lastPrice > 0 ? (positive ? 'positive' : 'negative') : ''}>
+                        {item.lastPrice > 0 ? `${positive ? '+' : ''}${item.priceChangePercent.toFixed(2)}%` : '–'}
+                      </small>
+                    </span>
+                    <span className="pm-asset-volume">
+                      <strong>{item.hasVolume ? compactUsd(item.bestVolumeUsd) : '–'}</strong>
+                      <small>{item.hasVolume ? (item.primary.isDexVolume ? 'DEX vol' : '24h vol') : 'Tanpa vol'}</small>
+                    </span>
                     <ArrowUpRight size={15} className="pm-asset-chevron" />
                   </button>
-                  <button type="button" className={`pm-asset-star ${favorite ? 'active' : ''}`} onClick={(event) => { event.stopPropagation(); void onToggleFavorite(asset.symbol, asset.market); }} aria-label={favorite ? `Hapus ${asset.symbol} dari favorit` : `Tambah ${asset.symbol} ke favorit`}>
-                    <Star size={16} fill={favorite ? 'currentColor' : 'none'} />
-                  </button>
+                  {binanceSrc ? (
+                    <button
+                      type="button"
+                      className={`pm-asset-star ${favorite ? 'active' : ''}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void onToggleFavorite(binanceSrc.nativeSymbol, binanceSrc.market);
+                      }}
+                      aria-label={favorite ? `Hapus ${favoriteKey} dari favorit` : `Tambah ${favoriteKey} ke favorit`}
+                    >
+                      <Star size={16} fill={favorite ? 'currentColor' : 'none'} />
+                    </button>
+                  ) : (
+                    <span className="pm-asset-star opacity-25 pointer-events-none" aria-hidden="true">
+                      <Star size={14} />
+                    </span>
+                  )}
                 </article>
               );
             })}
-            {filteredAssets.length > 400 && <div className="pm-asset-list-more">Menampilkan 400 dari {filteredAssets.length.toLocaleString('id-ID')} pair. Buka pencarian di atas untuk hasil spesifik.</div>}
+            {marketItems.length > 400 && (
+              <div className="pm-asset-list-more">
+                Menampilkan 400 aset teratas dari {marketItems.length.toLocaleString('id-ID')} aset unik gabungan 21 API. Buka pencarian global di atas untuk hasil spesifik.
+              </div>
+            )}
           </div>
         )}
 

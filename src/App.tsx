@@ -115,6 +115,7 @@ export default function App() {
     isTradeWorkspaceOpen,
     searchMode,
     searchProvider,
+    searchInitialQuery,
     setFinInstrument,
     screenTransition,
     editingIndicatorId,
@@ -224,6 +225,7 @@ export default function App() {
       setIsQuickActionsOpen={setIsQuickActionsOpen}
       openAssetSearch={openAssetSearch}
       searchProvider={searchProvider}
+      searchInitialQuery={searchInitialQuery}
       symbol={symbol}
       finInstrument={finInstrument}
       setFinInstrument={setFinInstrument}
