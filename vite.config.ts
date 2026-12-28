@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'Pro Market Terminal',
-          short_name: 'ProMarket',
-          description: 'Terminal pasar profesional dengan chart presisi dan indikator lengkap pada semua perangkat, portrait dan landscape.',
+          name: 'Deddy Super Terminal',
+          short_name: 'Deddy ST',
+          description: 'Deddy Super Terminal — terminal pasar profesional dengan engine chart Vela(TM): 70+ indikator, alat menggambar lengkap, data Binance/Coinbase/Hyperliquid, trading simulasi, fullscreen PWA.',
           theme_color: '#0B0B0D',
           background_color: '#0B0B0D',
           display: 'fullscreen',

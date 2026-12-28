@@ -23,7 +23,7 @@ export const FINANCIAL_SOURCES = {
   worldbank: { host: 'api.worldbank.org', base: '/v2' },
   eurostat: { host: 'ec.europa.eu', base: '/eurostat/api/dissemination/statistics/1.0/data' },
   ustreasury: { host: 'api.fiscaldata.treasury.gov', base: '/services/api/fiscal_service' },
-  sec: { host: 'data.sec.gov', base: '', headers: { 'User-Agent': 'ProMarketTerminal admin@pro-market-terminal.local' } },
+  sec: { host: 'data.sec.gov', base: '', headers: { 'User-Agent': 'DeddySuperTerminal admin@deddy-super-terminal.local' } },
   cftc: { host: 'publicreporting.cftc.gov', base: '/resource' },
 };
 
@@ -61,7 +61,12 @@ export function resolveFinancialProxyRequest(url) {
     return { ok: false, status: 404, error: `Sumber "${sourceId}" tidak ada dalam allowlist katalog` };
   }
   const rest = match[2] ?? '';
-  if (rest.includes('..') || rest.includes('//')) {
+  // Blokir traversal path ('..' sebagai segmen tersendiri, mis. /x/../y) dan
+  // double-slash, TAPI izinkan rentang tanggal Frankfurter "YYYY-MM-DD.."
+  // (dua titik di BELAKANG tanggal adalah sintaks resmi API-nya, bukan traversal;
+  // host upstream sudah terkunci oleh allowlist sehingga aman).
+  const walksUp = rest.split('/').some((seg) => seg === '..' || seg.startsWith('../'));
+  if (walksUp || rest.includes('//')) {
     return { ok: false, status: 400, error: 'Path mengandung karakter terlarang' };
   }
   const searchParams = new URLSearchParams(parsed.search);
