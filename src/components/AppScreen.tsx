@@ -41,7 +41,7 @@ import {
   type Timeframe,
 } from '../types/market';
 import { type PaperOrder, type PaperOrderSide } from '../types/paperTrading';
-import { type IndicatorDefinition, type IndicatorInstance } from '../indicators/types';
+import { type IndicatorDefinition, type IndicatorId, type IndicatorInstance } from '../indicators/types';
 import { FIN_SOURCE_BY_ID, type FinInstrument, type FinSourceId } from '../services/financialSources';
 import { isSubMinuteTf } from '../services/subMinuteAggregator';
 import { type LocalUser as User } from '../services/localAuth';
@@ -98,6 +98,13 @@ export interface AppScreenProps {
   setIsAccountOpen: Dispatch<SetStateAction<boolean>>;
   velaOrderLines: DeddyOrderLine[];
   handleVelaMarketChange: (ref: TerminalMarketRef) => void;
+  handleOpenVelaIndicatorSettings: (info: {
+    instanceId: string | null;
+    id: IndicatorId;
+    params: Record<string, number | boolean | string>;
+    visible: boolean;
+  }) => string | null;
+  handleSyncVelaIndicatorVisibility: (instanceId: string, visible: boolean) => void;
   chartHandleRef: RefObject<TerminalChartHandle | null>;
   timeframe: Timeframe;
   supportedTimeframes: { value: Timeframe; label: string }[];
@@ -233,6 +240,8 @@ export function AppScreen(props: AppScreenProps) {
     setIsAccountOpen,
     velaOrderLines,
     handleVelaMarketChange,
+    handleOpenVelaIndicatorSettings,
+    handleSyncVelaIndicatorVisibility,
     chartHandleRef,
     timeframe,
     supportedTimeframes,
@@ -670,8 +679,13 @@ export function AppScreen(props: AppScreenProps) {
                     timeframe={timeframe}
                     finInstrument={finInstrument}
                     orderLines={velaOrderLines}
+                    activeIndicators={activeIndicators}
                     onMarketChange={handleVelaMarketChange}
                     onRequestGlobalSearch={(q) => openAssetSearch('chart', 'global', q ?? '')}
+                    onOpenIndicatorSettings={handleOpenVelaIndicatorSettings}
+                    onSyncIndicatorVisibility={handleSyncVelaIndicatorVisibility}
+                    onSyncIndicatorParams={handleUpdateIndicatorParams}
+                    onRemoveIndicator={handleRemoveIndicator}
                   />
                 </Suspense>
               ) : (
@@ -795,7 +809,10 @@ export function AppScreen(props: AppScreenProps) {
       {isIndicatorsOpen && (
         <IndicatorLibraryModal
           isOpen={isIndicatorsOpen}
-          onClose={() => setIsIndicatorsOpen(false)}
+          onClose={() => {
+            setEditingIndicatorId(null);
+            setIsIndicatorsOpen(false);
+          }}
           activeIndicators={activeIndicators}
           onAddIndicator={handleAddIndicator}
           onRemoveIndicator={handleRemoveIndicator}

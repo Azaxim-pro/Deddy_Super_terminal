@@ -242,8 +242,8 @@ export const EngineInfoModal: React.FC<EngineInfoModalProps> = ({
                   {chartEngine === 'vela' && <span className="text-[#EAB354]">Aktif</span>}
                 </div>
                 <p className="text-stone-400 mt-1 leading-relaxed">
-                  70+ indikator bawaan, alat gambar Fib/Gann/pola harmonik lengkap,
-                  jembatan seluruh 21 API publik, plus Binance/Coinbase/Hyperliquid.
+                  70+ indikator bawaan plus seluruh 68 indikator engine Klasik (TRM, SMC, Volume Profile, VWAP, BB+SMMA, Quant),
+                  alat gambar lengkap, dan jembatan seluruh 21 API publik.
                 </p>
               </div>
             </div>

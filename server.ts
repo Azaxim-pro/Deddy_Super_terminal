@@ -1246,9 +1246,38 @@ async function startServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
+    // Vite 8 still injects /@vite/client and calls transport.connect() on port 24678
+    // even when hmr: false & ws: false are set in middlewareMode. Strip the connect
+    // call while keeping all module exports (updateStyle, removeStyle, etc.) intact.
+    if (vite.config.server.hmr === false || vite.config.server.ws === false) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) return next();
+          const patched = transformed.code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled in middlewareMode */',
+            )
+            .replace(
+              'console.debug("[vite] connecting...");',
+              'console.debug("[vite] HMR WebSocket disabled.");',
+            );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(200).send(patched);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   }
 

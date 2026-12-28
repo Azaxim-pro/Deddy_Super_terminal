@@ -1,7 +1,9 @@
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { formatPrice } from './services/binanceApi';
 import { getLocalDbStatus } from './services/localPersistence';
 import { getPaperAssetKey } from './services/paperTradingEngine';
+import { INDICATOR_CATALOG } from './indicators/calculations';
+import type { IndicatorId } from './indicators/types';
 import { type DeddyOrderLine } from './vela/deddyOverlays';
 import { useTerminalShellState } from './app/useTerminalShellState';
 import { usePaperTradingState } from './app/usePaperTradingState';
@@ -214,6 +216,60 @@ export default function App() {
     }
   }, [currentPrice, pricePrecision, symbol]);
 
+  const handleOpenVelaIndicatorSettings = useCallback(
+    (info: {
+      instanceId: string | null;
+      id: IndicatorId;
+      params: Record<string, number | boolean | string>;
+      visible: boolean;
+    }): string | null => {
+      const def = INDICATOR_CATALOG.find((d) => d.id === info.id);
+      if (!def) return null;
+      const list = shell.latestIndicatorsRef.current;
+      let target = info.instanceId
+        ? list.find((i) => i.instanceId === info.instanceId)
+        : undefined;
+      if (!target && !def.allowMultiple) {
+        target = list.find((i) => i.id === info.id);
+      }
+      if (!target) {
+        handleAddIndicator(def);
+        const after = shell.latestIndicatorsRef.current;
+        target = [...after].reverse().find((i) => i.id === info.id);
+        if (target && Object.keys(info.params).length > 0) {
+          handleUpdateIndicatorParams(target.instanceId, info.params);
+        }
+        if (target && target.visible !== info.visible) {
+          handleToggleIndicatorVisibility(target.instanceId);
+        }
+      }
+      if (!target) return null;
+      setEditingIndicatorId(target.instanceId);
+      setIsIndicatorsOpen(true);
+      return target.instanceId;
+    },
+    [
+      shell.latestIndicatorsRef,
+      handleAddIndicator,
+      handleUpdateIndicatorParams,
+      handleToggleIndicatorVisibility,
+      setEditingIndicatorId,
+      setIsIndicatorsOpen,
+    ],
+  );
+
+  const handleSyncVelaIndicatorVisibility = useCallback(
+    (instanceId: string, visible: boolean) => {
+      const target = shell.latestIndicatorsRef.current.find(
+        (i) => i.instanceId === instanceId,
+      );
+      if (target && target.visible !== visible) {
+        handleToggleIndicatorVisibility(instanceId);
+      }
+    },
+    [shell.latestIndicatorsRef, handleToggleIndicatorVisibility],
+  );
+
   const localDbRuntimeStatus = getLocalDbStatus();
   return (
     <AppScreen
@@ -258,6 +314,8 @@ export default function App() {
       setIsAccountOpen={setIsAccountOpen}
       velaOrderLines={velaOrderLines}
       handleVelaMarketChange={handleVelaMarketChange}
+      handleOpenVelaIndicatorSettings={handleOpenVelaIndicatorSettings}
+      handleSyncVelaIndicatorVisibility={handleSyncVelaIndicatorVisibility}
       chartHandleRef={chartHandleRef}
       timeframe={timeframe}
       supportedTimeframes={supportedTimeframes}
