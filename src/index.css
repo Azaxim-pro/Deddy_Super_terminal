@@ -1029,6 +1029,7 @@
 
 .pm-asset-volume small {
   color: var(--pm-faint);
+  font-family: var(--font-mono);
   font-size: 9px;
 }
 
