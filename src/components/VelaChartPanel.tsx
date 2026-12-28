@@ -192,7 +192,10 @@ export default function VelaChartPanel({
 
   return (
     <div className="absolute inset-0 min-w-0 min-h-0 overflow-hidden rounded-lg sm:rounded-xl border border-white/[0.08] bg-[#0B0B0D]">
-      <div ref={hostRef} className="absolute inset-0" />
+      {/* pm-vela-stage: netralkan zoom device-scale shell agar canvas Vela terukur
+          1:1 dengan piksel nyata (getBoundingClientRect Vela terpengaruh zoom) —
+          chart mengisi penuh sel yang sama dengan chart klasik di semua viewport. */}
+      <div ref={hostRef} className="pm-vela-stage absolute inset-0" />
     </div>
   );
 }

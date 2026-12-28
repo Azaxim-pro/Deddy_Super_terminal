@@ -171,6 +171,27 @@
     linear-gradient(180deg, #0D0D10 0%, #0B0B0D 100%);
 }
 
+/*
+ * Vela engine stage — chart-size parity with the classic (DST) chart.
+ *
+ * The device-scale engine zooms the app shell by --pm-app-scale. Lightweight
+ * Charts (classic engine) measures its container with clientWidth/ResizeObserver,
+ * which are zoom-invariant, so it fills the stage at every scale. The Vela
+ * renderer instead sizes its canvases from getBoundingClientRect(), which IS
+ * affected by zoom: without compensation the Vela chart canvas renders at
+ * scale× of its cell (e.g. 68% on a 390 px phone) and the stage looks empty.
+ *
+ * Neutralizing the zoom on the Vela host restores a 1:1 pixel model for the
+ * whole Vela workspace: canvases, coordinate math, pointer mapping and the
+ * workspace's own layout-mode probe all measure real pixels, and the chart
+ * canvas fills its cell exactly like the classic chart does. Vela chrome
+ * renders at its authored size — the workspace picks its own compact/mobile
+ * layout from the unzoomed container width.
+ */
+.pm-vela-stage {
+  zoom: calc(1 / var(--pm-app-scale, 1));
+}
+
 .pm-shell-col {
   display: flex;
   flex-direction: column;
@@ -1008,7 +1029,6 @@
 
 .pm-asset-volume small {
   color: var(--pm-faint);
-  font-family: var(--font-mono);
   font-size: 9px;
 }
 
