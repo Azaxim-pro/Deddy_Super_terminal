@@ -1,5 +1,5 @@
 /*
- *  Pro Market Terminal - device scale engine.
+ *  Deddy Super Terminal - device scale engine.
  *
  *  One deterministic mapping from the real viewport to a logical (design)
  *  viewport. The desktop design is authored for a ~1280 px logical width;
