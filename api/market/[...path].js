@@ -17,7 +17,7 @@ async function requestBinance(upstreams, pathWithQuery) {
     try {
       const upstream = await fetch(`${base}${pathWithQuery}`, {
         method: 'GET',
-        headers: { Accept: 'application/json', 'User-Agent': 'ProMarketTerminal/2.15.0' },
+        headers: { Accept: 'application/json', 'User-Agent': 'DeddySuperTerminal/2.16.0' },
         signal: controller.signal,
         redirect: 'error',
       });

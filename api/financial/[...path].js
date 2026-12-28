@@ -12,7 +12,7 @@ async function requestUpstream(resolved) {
       method: 'GET',
       headers: {
         Accept: 'application/json, application/xml;q=0.9, */*;q=0.5',
-        'User-Agent': 'ProMarketTerminal/2.15.0 (financial-proxy)',
+        'User-Agent': 'DeddySuperTerminal/2.16.0 (financial-proxy)',
         ...resolved.headers,
       },
       signal: controller.signal,

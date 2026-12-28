@@ -99,7 +99,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
             <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#EAB354]/30 bg-[#18181C] shadow-[0_0_24px_rgba(234,179,84,0.14)]">
               <img
                 src="/icon.svg"
-                alt="Ikon Pro Market Terminal"
+                alt="Ikon Deddy Super Terminal"
                 className="h-9 w-9 object-contain"
               />
             </div>
@@ -111,7 +111,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                 id="pm-pwa-install-title"
                 className="mt-0.5 text-base font-bold leading-snug text-[#F2F0EB]"
               >
-                Install Pro Market Terminal
+                Install Deddy Super Terminal
               </h2>
             </div>
           </div>
@@ -158,7 +158,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
               <div>
                 <div className="font-semibold text-[#F2F0EB]">Aplikasi sudah terpasang</div>
                 <p className="mt-0.5 text-[12px] text-[#A9D7C5]">
-                  Pro Market Terminal sudah berjalan sebagai aplikasi di perangkat Anda.
+                  Deddy Super Terminal sudah berjalan sebagai aplikasi di perangkat Anda.
                 </p>
               </div>
             </div>
