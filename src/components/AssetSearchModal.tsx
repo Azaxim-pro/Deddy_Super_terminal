@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart2, Search, Star, TrendingUp, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BarChart2, Database, Plus, RefreshCw, Search, Star, TrendingUp, X } from 'lucide-react';
 import { PanelLoadVeil, usePanelBoot } from './PanelLoadVeil';
 import {
   ASSET_CATEGORIES,
@@ -17,11 +17,20 @@ import {
   subscribeAllMarketTickers,
   type MarketTickerPatch,
 } from '../services/binanceApi';
-import type { MarketType, SymbolAsset, Timeframe } from '../types/market';
+import type { MarketType, SymbolAsset, Timeframe, VolumeType } from '../types/market';
 import { validateSearchQuery, validateSymbolAsset } from '../validation/index';
-import type { FinInstrument } from '../services/financialSources';
+import {
+  FIN_SOURCES,
+  FIN_SOURCE_BY_ID,
+  buildCustomFinInstrument,
+  fetchLiveCatalog,
+  searchFinInstruments,
+  type FinInstrument,
+  type FinSourceId,
+} from '../services/financialSources';
 
 export type SearchScopeTab = 'favorites' | 'all' | 'spot' | 'futures';
+export type SearchProviderFilter = 'binance' | 'all_fin' | FinSourceId;
 /** 'assets' = mode lengkap di Workspace Aset; 'chart' = mode ringkas di Chart. */
 export type SearchMode = 'assets' | 'chart';
 
@@ -32,14 +41,23 @@ interface AssetSearchModalProps {
   currentMarket: MarketType;
   currentTimeframe: Timeframe;
   initialScope?: SearchScopeTab;
+  initialProvider?: SearchProviderFilter;
   /** mode pencarian (lengkap) atau Chart (ringkas); keduanya default Top 20 Volume. */
   searchMode?: SearchMode;
   favoriteAssets: ReadonlyArray<{ symbol: string; market: MarketType }>;
   onToggleFavorite: (symbol: string, market: MarketType) => void | Promise<void>;
   onSelectAsset: (asset: SymbolAsset) => void;
-  /** kompatibilitas – tidak dipakai lagi sejak current release (semua aset oleh Binance). */
   onSelectFinInstrument?: (inst: FinInstrument) => void;
 }
+
+const CHARTABLE_FIN_SOURCES = FIN_SOURCES.filter((s) => s.chartable);
+
+const VOLUME_LABEL: Record<VolumeType, string> = {
+  base_trade: 'Vol: Trade',
+  quote_trade: 'Vol: Quote',
+  tick_count: 'Vol: Tick',
+  none: 'Tanpa Vol',
+};
 
 const MAIN_QUOTES = ['USDT', 'USDC', 'FDUSD', 'BTC', 'ETH', 'BNB'] as const;
 const MAIN_QUOTE_SET = new Set<string>(MAIN_QUOTES);
@@ -117,18 +135,25 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
   currentMarket,
   currentTimeframe,
   initialScope = 'all',
+  initialProvider = 'binance',
   searchMode = 'assets',
   favoriteAssets,
   onToggleFavorite,
   onSelectAsset,
+  onSelectFinInstrument,
 }) => {
   const isChartMode = searchMode === 'chart';
+  const [providerFilter, setProviderFilter] = useState<SearchProviderFilter>(initialProvider);
   const [scope, setScope] = useState<SearchScopeTab>(initialScope);
   const [quoteFilter, setQuoteFilter] = useState<QuoteFilter>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<AssetCategoryId>('ALL');
   const [query, setQuery] = useState('');
-  // panel volume auto-collapse di layar kecil/pendek (ponsel portrait &
-  // landscape) agar daftar hasil bergulir tetap mendapat ruang utama.
+  const [customSymbolInput, setCustomSymbolInput] = useState('');
+  const [customError, setCustomError] = useState<string | null>(null);
+  const [finItems, setFinItems] = useState<FinInstrument[]>([]);
+  const [finLoading, setFinLoading] = useState(false);
+  const [finLive, setFinLive] = useState(false);
+  const [finError, setFinError] = useState<string | null>(null);
   const [showVolumePanel, setShowVolumePanel] = useState(
     () => typeof window === 'undefined' || window.matchMedia('(min-width: 640px) and (min-height: 600px)').matches
   );
@@ -154,17 +179,63 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setProviderFilter(initialProvider);
     setScope(isChartMode ? 'all' : initialScope);
     setQuery('');
+    setCustomSymbolInput('');
+    setCustomError(null);
     setSelectedIndex(0);
     setError(null);
     if (window.matchMedia('(pointer: fine)').matches) {
       setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 20);
     }
-  }, [isOpen, initialScope, isChartMode]);
+  }, [isOpen, initialScope, initialProvider, isChartMode]);
+
+  const loadFinProviderCatalog = useCallback(async (sourceId: FinSourceId, force = false) => {
+    setFinLoading(true);
+    setFinError(null);
+    try {
+      const res = await fetchLiveCatalog(sourceId, { force });
+      setFinItems(res.items);
+      setFinLive(res.live);
+      setFinError(res.error ?? null);
+    } catch (err) {
+      setFinItems(searchFinInstruments('', 200, sourceId));
+      setFinLive(false);
+      setFinError(err instanceof Error ? err.message : 'Gagal memuat katalog live');
+    } finally {
+      setFinLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || providerFilter === 'binance') return;
+    if (providerFilter === 'all_fin') {
+      setFinLoading(false);
+      setFinLive(false);
+      setFinError(null);
+      setFinItems(searchFinInstruments('', 250));
+      return;
+    }
+    void loadFinProviderCatalog(providerFilter, false);
+  }, [isOpen, providerFilter, loadFinProviderCatalog]);
+
+  const handleOpenCustomSymbol = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (providerFilter === 'binance' || providerFilter === 'all_fin') return;
+    const inst = buildCustomFinInstrument(providerFilter, customSymbolInput);
+    if (!inst) {
+      const meta = FIN_SOURCE_BY_ID[providerFilter];
+      setCustomError(`Format simbol tidak valid. Contoh: ${meta?.symbolHint ?? 'BTCUSDT'}`);
+      return;
+    }
+    setCustomError(null);
+    onSelectFinInstrument?.(inst);
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!isOpen || providerFilter !== 'binance') return;
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -312,7 +383,7 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
       }
       unsubscribeStream();
     };
-  }, [isOpen]);
+  }, [isOpen, providerFilter]);
 
   const favoriteKeySet = useMemo(() => {
     const s = new Set<string>();
@@ -546,7 +617,7 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
               Reset
             </button>
           )}
-          {!isChartMode && (
+          {!isChartMode && providerFilter === 'binance' && (
             <button
               type="button"
               onClick={() => setShowVolumePanel((v) => !v)}
@@ -570,6 +641,205 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Provider Selector Bar — Binance + Semua 21 API Publik Tanpa Key */}
+        <div className="px-3 sm:px-4 py-2 border-b border-white/[0.06] bg-[#0B0B0D]/90 flex items-center gap-1.5 overflow-x-auto pm-no-scrollbar shrink-0">
+          <button
+            type="button"
+            onClick={() => setProviderFilter('binance')}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors shrink-0 ${
+              providerFilter === 'binance'
+                ? 'bg-[#D99B38]/20 border-[#EAB354]/50 text-[#F5C970]'
+                : 'bg-[#121215] border-white/[0.07] text-stone-300 hover:text-[#F2F0EB] hover:bg-white/[0.06]'
+            }`}
+          >
+            Binance Live
+          </button>
+          <button
+            type="button"
+            onClick={() => setProviderFilter('all_fin')}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors shrink-0 ${
+              providerFilter === 'all_fin'
+                ? 'bg-[#D99B38]/20 border-[#EAB354]/50 text-[#F5C970]'
+                : 'bg-[#121215] border-white/[0.07] text-stone-300 hover:text-[#F2F0EB] hover:bg-white/[0.06]'
+            }`}
+          >
+            Semua 21 API
+          </button>
+          {CHARTABLE_FIN_SOURCES.map((src) => {
+            const active = providerFilter === src.id;
+            return (
+              <button
+                key={src.id}
+                type="button"
+                onClick={() => setProviderFilter(src.id)}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors shrink-0 flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-[#D99B38]/20 border-[#EAB354]/50 text-[#F5C970]'
+                    : 'bg-[#121215] border-white/[0.07] text-stone-400 hover:text-[#F2F0EB] hover:bg-white/[0.06]'
+                }`}
+                title={`${src.label} · ${src.accessLabel}`}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: src.badge }}
+                  aria-hidden="true"
+                />
+                <span>{src.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Non-Binance Multi-Provider View */}
+        {providerFilter !== 'binance' ? (() => {
+          const activeMeta = providerFilter !== 'all_fin' ? FIN_SOURCE_BY_ID[providerFilter] : null;
+          const qLower = query.trim().toLowerCase();
+          const filteredFin = (providerFilter === 'all_fin'
+            ? searchFinInstruments(query, 300)
+            : finItems.filter((item) => !qLower || item.searchLower.includes(qLower))
+          );
+
+          return (
+            <div className="flex-1 min-h-0 flex flex-col">
+              {/* Active Provider Metadata + Custom Symbol Input */}
+              <div className="px-3 sm:px-4 py-2.5 border-b border-white/[0.06] bg-[#0F0F12] space-y-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="font-semibold text-[#F2F0EB]">
+                      {activeMeta ? activeMeta.label : 'Semua Penyedia Publik (Tanpa Key)'}
+                    </span>
+                    {activeMeta && (
+                      <>
+                        <span className="text-stone-600">·</span>
+                        <span className="text-[#EAB354] font-medium">{activeMeta.accessLabel}</span>
+                        <span className="text-stone-600">·</span>
+                        <span className="font-mono text-stone-400">{VOLUME_LABEL[activeMeta.volumeType]}</span>
+                        <span className="text-stone-600">·</span>
+                        <span className="font-mono text-stone-400">{activeMeta.nativeTimeframes.length} TF native</span>
+                      </>
+                    )}
+                  </div>
+                  {activeMeta && activeMeta.hasLiveCatalog && (
+                    <button
+                      type="button"
+                      onClick={() => void loadFinProviderCatalog(activeMeta.id, true)}
+                      disabled={finLoading}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[#0B0B0D] border border-white/[0.1] text-[11px] font-semibold text-stone-200 hover:bg-white/[0.07] flex items-center gap-1.5 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${finLoading ? 'animate-spin text-[#EAB354]' : ''}`} />
+                      <span>{finLive ? 'Katalog Live' : 'Muat Ulang'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {activeMeta && (
+                  <p className="text-[11px] text-stone-400 leading-relaxed">
+                    {activeMeta.caveat}
+                  </p>
+                )}
+
+                {activeMeta && activeMeta.accessTier !== 'downloader' && (
+                  <form onSubmit={handleOpenCustomSymbol} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={customSymbolInput}
+                      onChange={(e) => {
+                        setCustomSymbolInput(e.target.value);
+                        if (customError) setCustomError(null);
+                      }}
+                      placeholder={`Input simbol kustom: ${activeMeta.symbolHint}`}
+                      className="flex-1 min-w-0 min-h-[38px] px-3 rounded-lg bg-[#0B0B0D] border border-white/[0.1] text-sm text-[#F2F0EB] placeholder:text-stone-500 font-mono focus:outline-none focus:border-[#EAB354]/50"
+                    />
+                    <button
+                      type="submit"
+                      className="min-h-[38px] px-3.5 rounded-lg bg-[#EAB354] text-[#0B0B0D] text-xs font-bold hover:brightness-105 flex items-center gap-1.5 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Buka Simbol</span>
+                    </button>
+                  </form>
+                )}
+
+                {customError && (
+                  <p className="text-[11px] text-[#E5484D]">{customError}</p>
+                )}
+                {finError && (
+                  <p className="text-[11px] text-[#EAB354] flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 shrink-0" />
+                    <span>{finError}</span>
+                  </p>
+                )}
+              </div>
+
+              {/* Provider Catalog List */}
+              <div className="overflow-y-auto flex-1 divide-y divide-white/[0.04]">
+                {finLoading && filteredFin.length === 0 ? (
+                  <div className="p-4 space-y-2">
+                    {Array.from({ length: 7 }).map((_, idx) => (
+                      <div key={idx} className="h-12 rounded bg-white/[0.03] animate-pulse" />
+                    ))}
+                  </div>
+                ) : filteredFin.length === 0 ? (
+                  <div className="p-10 text-center text-sm text-stone-400">
+                    Tidak ada instrumen yang cocok dengan &ldquo;{query}&rdquo;.
+                    {activeMeta && activeMeta.accessTier !== 'downloader' && (
+                      <span className="block mt-1.5 text-xs text-stone-500">
+                        Gunakan kolom input simbol kustom di atas ({activeMeta.symbolHint}).
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  filteredFin.map((inst) => {
+                    const meta = FIN_SOURCE_BY_ID[inst.sourceId];
+                    const isCurrent = currentSymbol === inst.symbol && Boolean(meta);
+                    return (
+                      <button
+                        key={`${inst.sourceId}:${inst.native}`}
+                        type="button"
+                        onClick={() => {
+                          onSelectFinInstrument?.(inst);
+                          onClose();
+                        }}
+                        className={`w-full min-h-[54px] px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                          isCurrent ? 'bg-[#D99B38]/[0.1]' : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: meta?.badge ?? '#EAB354' }}
+                              aria-hidden="true"
+                            />
+                            <span className="text-sm font-semibold text-[#F2F0EB] truncate">
+                              {inst.symbol}
+                            </span>
+                            <span className="text-[11px] font-mono text-stone-500 truncate">
+                              {inst.native}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-stone-400 truncate">
+                            {inst.name} · {meta?.label ?? inst.sourceId} · {meta?.accessLabel ?? 'Publik'}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 font-mono text-[11px] text-stone-400 tabular-nums">
+                          <div className="text-[#F5C970]">
+                            {inst.tfs.length} TF
+                          </div>
+                          <div className="text-[10px] text-stone-500">
+                            {inst.seriesKind === 'close' ? 'Seri Harian/Makro' : VOLUME_LABEL[meta?.volumeType ?? 'none']}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          );
+        })() : (
+        <>
 
         {/* Market Scope & Quote Filter – hanya mode Aset; mode Chart menampilkan Top 20 default tanpa tab/filter */}
         {!isChartMode && (
@@ -943,6 +1213,8 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
             })
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

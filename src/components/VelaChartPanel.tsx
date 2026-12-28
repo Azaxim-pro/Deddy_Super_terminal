@@ -4,30 +4,21 @@
  * Integrasi penuh Vela™ (@luxalgo/vela) ke Deddy Super Terminal:
  * - Workspace lengkap (topbar simbol/timeframe/style, menu 70+ indikator bawaan,
  *   status line, watermark, bottom bar rentang+jam+timezone, object tree,
- *   keyboard-first UX) dalam satu panggilan — logika pembuatan ala Vela.
- * - SEMUA API data bawaan Vela: Binance (spot + perp .P), Coinbase Exchange,
- *   Hyperliquid (perp, spot, HIP-3) + jembatan finansial Deddy (17 sumber).
- * - Toolbar ALAT MENGGAMAR lengkap Vela (trendline, ray, hline/vline, box,
- *   ellipse, polyline, freehand, Fibonacci (retracement/extension/channel/arcs/
- *   circles/fan/spiral/timezones/wedge/speed fan), Gann box/fan/square,
- *   pitchfork family, pola XABCD/Gartley/Bat/Butterfly/Crab/Cypher/Shark/
- *   Head&Shoulders/Elliott, price action (FVG/order block/likuiditas),
- *   anotasi teks/catatan/callout/label, measure, posisi long/short, dst.).
- * - Tema aesthetic Deddy ST + persistence penuh (layout, indikator, gambar,
- *   timezone) via localStorage.
- *
- * Sesuai permintaan: fitur heatmap DAN UI primitives Vela TIDAK diintegrasikan —
- * panel ini hanya memakai core chart + workspace, bukan kit `@luxalgo/vela/ui`.
+ *   keyboard-first UX).
+ * - Semua provider bawaan Vela (Binance spot/perp, Coinbase, Hyperliquid) +
+ *   jembatan finansial Deddy (seluruh 20 API publik non-Binance dari laporan riset).
+ * - Menangani sumber downloader lokal (Dukascopy) dan kegagalan load secara transparan.
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { BinanceProvider } from '@luxalgo/vela/providers/binance';
 import { CoinbaseProvider } from '@luxalgo/vela/providers/coinbase';
 import { HyperliquidProvider } from '@luxalgo/vela/providers/hyperliquid';
 import { type Vela } from '@luxalgo/vela';
+import { AlertTriangle } from 'lucide-react';
 import { DeddyFinancialProvider } from '../vela/finProvider';
-import { type FinInstrument } from '../services/financialSources';
+import { FIN_SOURCE_BY_ID, type FinInstrument } from '../services/financialSources';
 import { type MarketType, type Timeframe } from '../types/market';
 import {
   fromVelaMarket,
@@ -69,6 +60,7 @@ export default function VelaChartPanel({
   const appliedRef = useRef<string>('');
   const changeCbRef = useRef(onMarketChange);
   changeCbRef.current = onMarketChange;
+  const [notice, setNotice] = useState<string | null>(null);
 
   const marketKey = (
     ref: TerminalMarketRef | null,
@@ -90,7 +82,7 @@ export default function VelaChartPanel({
     registerDeddyOrdersOverlay();
     setDeddyOrderLines(orderLines);
 
-    const market0 = toVelaMarket(symbol, market, finInstrument);
+    const market0 = toVelaMarket(symbol, market, finInstrument, timeframe);
     const ws = new VelaWorkspace(host, {
       layout: false, // satu chart penuh
       symbol: market0.symbol,
@@ -144,8 +136,10 @@ export default function VelaChartPanel({
         if (current) syncBack(current, String(ws.chart.market?.timeframe ?? '15'));
         refreshDeddyOrdersOverlay(ws.chart);
       })
-      .catch(() => {
-        /* chart menunggu data — UI Vela menanganinya */
+      .catch((err) => {
+        if (!disposed) {
+          setNotice(err instanceof Error ? err.message : 'Vela gagal memuat market awal.');
+        }
       });
 
     return () => {
@@ -168,18 +162,30 @@ export default function VelaChartPanel({
 
   // ---- Sinkron terminal → chart (simbol / market / timeframe) ---------------
   useEffect(() => {
+    if (finInstrument?.sourceId === 'dukascopy') {
+      const meta = FIN_SOURCE_BY_ID.dukascopy;
+      setNotice(`${meta.label}: ${meta.caveat}`);
+      return;
+    }
+
     const ws = wsRef.current;
     const chart = chartRef.current;
-    const next = toVelaMarket(symbol, market, finInstrument);
+    const next = toVelaMarket(symbol, market, finInstrument, timeframe);
     const velaTf = terminalTfToVela(timeframe);
     const key = `${next.symbol}|${velaTf}`;
+    setNotice(null);
+
     if (!ws || !chart) {
-      appliedRef.current = key; // chart belum siap: benih awal sudah benar
+      appliedRef.current = key;
       return;
     }
     if (appliedRef.current === key) return;
     appliedRef.current = key;
-    void ws.chart.setMarket({ symbol: next.symbol, timeframe: velaTf }).catch(() => {});
+    void ws.chart
+      .setMarket({ symbol: next.symbol, timeframe: velaTf })
+      .catch((err) => {
+        setNotice(err instanceof Error ? err.message : `Gagal memuat ${next.symbol} (${timeframe}) di Vela.`);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, market, timeframe, finInstrument]);
 
@@ -193,9 +199,25 @@ export default function VelaChartPanel({
   return (
     <div className="absolute inset-0 min-w-0 min-h-0 overflow-hidden rounded-lg sm:rounded-xl border border-white/[0.08] bg-[#0B0B0D]">
       {/* pm-vela-stage: netralkan zoom device-scale shell agar canvas Vela terukur
-          1:1 dengan piksel nyata (getBoundingClientRect Vela terpengaruh zoom) —
-          chart mengisi penuh sel yang sama dengan chart klasik di semua viewport. */}
+          1:1 dengan piksel nyata (getBoundingClientRect Vela terpengaruh zoom). */}
       <div ref={hostRef} className="pm-vela-stage absolute inset-0" />
+      {notice && (
+        <div
+          role="status"
+          className="absolute bottom-11 left-3 right-3 sm:right-auto sm:max-w-lg z-20 flex items-start gap-2.5 rounded-xl bg-[#121215]/95 border border-[#EAB354]/45 px-3.5 py-2.5 text-xs text-stone-200 shadow-lg backdrop-blur-sm"
+        >
+          <AlertTriangle className="w-4 h-4 text-[#EAB354] shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1 leading-relaxed">{notice}</div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-stone-400 hover:text-[#F2F0EB] px-1 text-xs font-semibold shrink-0"
+            aria-label="Tutup pemberitahuan"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
     </div>
   );
 }

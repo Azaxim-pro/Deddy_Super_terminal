@@ -1141,38 +1141,100 @@ async function startServer() {
     }
   });
 
-  // current release: relay /api/financial (paritas dengan serverless Vercel) —
-  // allowlist ketat penyedia publik keyless via financial-proxy-core.mjs.
-  app.use('/api/financial', async (req, res) => {
+  // Relay /api/financial (paritas penuh dengan serverless) — allowlist ketat
+  // seluruh penyedia publik keyless via financial-proxy-core.mjs.
+  const finProxyCache = new Map<string, { body: string; contentType: string; expiresAt: number }>();
+  const finInFlight = new Map<string, Promise<{ status: number; body: string; contentType: string; retryAfter?: string }>>();
+  const MAX_FIN_CACHE_ENTRIES = 512;
+
+  app.use('/api/financial', rateLimitProxyRequest, limitProxyConcurrency, async (req, res) => {
     if (req.method !== 'GET') {
       res.setHeader('Allow', 'GET');
       res.status(405).json({ provider: 'financial', error: 'Hanya GET yang didukung' });
       return;
     }
-    const resolved = resolveFinancialProxyRequest(`/api/financial${req.url}`);
+    const resolved = resolveFinancialProxyRequest(`/api/financial${req.url}`) as
+      | { ok: true; sourceId: string; upstreamUrl: string; cacheTtlMs: number; headers: Record<string, string> }
+      | { ok: false; status: number; error: string; localOnly?: Record<string, unknown> };
     if (!resolved.ok) {
+      if (resolved.localOnly) {
+        res.setHeader('X-Data-Provider', String(resolved.localOnly.provider ?? 'financial'));
+        res.status(resolved.status).json(resolved.localOnly);
+        return;
+      }
       res.status(resolved.status).json({ provider: 'financial', error: resolved.error });
       return;
     }
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8_000);
-      const upstream = await fetch(resolved.upstreamUrl, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json, application/xml;q=0.9, */*;q=0.5',
-          'User-Agent': 'ProMarketTerminal/2.15.0 (financial-proxy)',
-          ...resolved.headers,
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      const body = await upstream.text();
-      res.status(upstream.status).setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json; charset=utf-8');
-      res.send(body);
-    } catch {
-      res.status(502).json({ provider: 'financial', error: 'Sumber tidak dapat dijangkau' });
+
+    const cacheKey = resolved.upstreamUrl;
+    const now = Date.now();
+    const cached = finProxyCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      res
+        .status(200)
+        .setHeader('Content-Type', cached.contentType)
+        .setHeader('X-Data-Provider', resolved.sourceId)
+        .setHeader('X-Data-Cache', 'HIT')
+        .send(cached.body);
+      return;
     }
+
+    let job = finInFlight.get(cacheKey);
+    if (!job) {
+      job = (async () => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8_000);
+        try {
+          const upstream = await fetch(resolved.upstreamUrl, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json, application/xml;q=0.9, */*;q=0.5',
+              'User-Agent': 'DeddySuperTerminal/2.17.0 (financial-proxy)',
+              ...resolved.headers,
+            },
+            signal: controller.signal,
+            redirect: 'error',
+          });
+          const body = await upstream.text();
+          const contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
+          const retryAfter = upstream.headers.get('retry-after') || undefined;
+          return { status: upstream.status, body, contentType, retryAfter };
+        } catch (err) {
+          const name = err instanceof Error ? err.name : 'error';
+          return {
+            status: 502,
+            body: JSON.stringify({ provider: resolved.sourceId, error: `Sumber tidak dapat dijangkau (${name})` }),
+            contentType: 'application/json; charset=utf-8',
+          };
+        } finally {
+          clearTimeout(timeout);
+        }
+      })().finally(() => {
+        finInFlight.delete(cacheKey);
+      });
+      finInFlight.set(cacheKey, job);
+    }
+
+    const result = await job;
+    if (result.status === 200 && resolved.cacheTtlMs > 0) {
+      for (const [k, v] of finProxyCache) {
+        if (v.expiresAt <= now) finProxyCache.delete(k);
+      }
+      if (finProxyCache.size >= MAX_FIN_CACHE_ENTRIES) {
+        const oldest = finProxyCache.keys().next().value;
+        if (oldest) finProxyCache.delete(oldest);
+      }
+      finProxyCache.set(cacheKey, {
+        body: result.body,
+        contentType: result.contentType,
+        expiresAt: now + resolved.cacheTtlMs,
+      });
+    }
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('X-Data-Provider', resolved.sourceId);
+    res.setHeader('X-Data-Cache', 'MISS');
+    if (result.retryAfter) res.setHeader('Retry-After', result.retryAfter);
+    res.status(result.status).send(result.body);
   });
 
   if (process.env.NODE_ENV === 'production') {

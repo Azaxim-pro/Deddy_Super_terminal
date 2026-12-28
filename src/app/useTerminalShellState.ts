@@ -10,7 +10,7 @@ import {
   type MarketType,
   type Timeframe,
 } from '../types/market';
-import { type FinInstrument } from '../services/financialSources';
+import { type FinInstrument, type FinSourceId } from '../services/financialSources';
 import { type IndicatorInstance } from '../indicators/types';
 import {
   INITIAL_INDICATORS,
@@ -65,9 +65,11 @@ export interface TerminalShellState {
   setIsSearchOpen: Dispatch<SetStateAction<boolean>>;
   searchMode: 'assets' | 'chart';
   setSearchMode: Dispatch<SetStateAction<'assets' | 'chart'>>;
-  openAssetSearch: (mode: 'assets' | 'chart') => void;
-  assetHomeView: 'all' | 'ranking' | 'favorites';
-  setAssetHomeView: Dispatch<SetStateAction<'all' | 'ranking' | 'favorites'>>;
+  searchProvider: 'binance' | 'all_fin' | FinSourceId;
+  setSearchProvider: Dispatch<SetStateAction<'binance' | 'all_fin' | FinSourceId>>;
+  openAssetSearch: (mode: 'assets' | 'chart', provider?: 'binance' | 'all_fin' | FinSourceId) => void;
+  assetHomeView: 'all' | 'ranking' | 'providers' | 'favorites';
+  setAssetHomeView: Dispatch<SetStateAction<'all' | 'ranking' | 'providers' | 'favorites'>>;
   loading: boolean;
   setLoading: Dispatch<SetStateAction<boolean>>;
   error: string | null;
@@ -84,6 +86,8 @@ export interface TerminalShellState {
   setIsAccountOpen: Dispatch<SetStateAction<boolean>>;
   isQuickActionsOpen: boolean;
   setIsQuickActionsOpen: Dispatch<SetStateAction<boolean>>;
+  isEngineInfoOpen: boolean;
+  setIsEngineInfoOpen: Dispatch<SetStateAction<boolean>>;
   editingIndicatorId: string | null;
   setEditingIndicatorId: Dispatch<SetStateAction<string | null>>;
   screenTransition: { label: string; phase: 'in' | 'out' } | null;
@@ -163,11 +167,16 @@ export function useTerminalShellState(): TerminalShellState {
   // mode pencarian – 'assets' (lengkap & detail, Workspace Aset) atau
   // 'chart' (ringkas & kosong tanpa pengelompokan, langsung dari Chart).
   const [searchMode, setSearchMode] = useState<'assets' | 'chart'>('assets');
-  const openAssetSearch = useCallback((mode: 'assets' | 'chart') => {
-    setSearchMode(mode);
-    setIsSearchOpen(true);
-  }, []);
-  const [assetHomeView, setAssetHomeView] = useState<'all' | 'ranking' | 'favorites'>('all');
+  const [searchProvider, setSearchProvider] = useState<'binance' | 'all_fin' | FinSourceId>('binance');
+  const openAssetSearch = useCallback(
+    (mode: 'assets' | 'chart', provider: 'binance' | 'all_fin' | FinSourceId = 'binance') => {
+      setSearchMode(mode);
+      setSearchProvider(provider);
+      setIsSearchOpen(true);
+    },
+    [],
+  );
+  const [assetHomeView, setAssetHomeView] = useState<'all' | 'ranking' | 'providers' | 'favorites'>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState<
@@ -179,6 +188,7 @@ export function useTerminalShellState(): TerminalShellState {
   const [isTradeWorkspaceOpen, setIsTradeWorkspaceOpen] = useState(activeScreen === 'trade' || activeScreen === 'history');
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
+  const [isEngineInfoOpen, setIsEngineInfoOpen] = useState(false);
   const [editingIndicatorId, setEditingIndicatorId] = useState<string | null>(null);
   // Workspace transition: a brief premium loading veil between workspaces.
   const [screenTransition, setScreenTransition] = useState<{ label: string; phase: 'in' | 'out' } | null>(null);
@@ -200,6 +210,7 @@ export function useTerminalShellState(): TerminalShellState {
       setIsTradeWorkspaceOpen(screen === 'trade' || screen === 'history');
       setIsAccountOpen(false);
       setIsQuickActionsOpen(false);
+      setIsEngineInfoOpen(false);
     }, SCREEN_TRANSITION_SWAP_MS));
     screenTransitionTimersRef.current.push(window.setTimeout(() => {
       setScreenTransition((current) => (current ? { ...current, phase: 'out' } : current));
@@ -272,6 +283,8 @@ export function useTerminalShellState(): TerminalShellState {
     setIsSearchOpen,
     searchMode,
     setSearchMode,
+    searchProvider,
+    setSearchProvider,
     openAssetSearch,
     assetHomeView,
     setAssetHomeView,
@@ -291,6 +304,8 @@ export function useTerminalShellState(): TerminalShellState {
     setIsAccountOpen,
     isQuickActionsOpen,
     setIsQuickActionsOpen,
+    isEngineInfoOpen,
+    setIsEngineInfoOpen,
     editingIndicatorId,
     setEditingIndicatorId,
     screenTransition,

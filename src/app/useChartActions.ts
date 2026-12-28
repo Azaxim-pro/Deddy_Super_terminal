@@ -1,12 +1,14 @@
 import { useCallback } from 'react';
 import { ALL_TIMEFRAMES, fetchKlines, prefetchKlines, resetNetworkCooldowns } from '../services/binanceApi';
+import { fetchFinCandles } from '../services/financialAdapters';
+import { FIN_SOURCE_BY_ID, type FinInstrument } from '../services/financialSources';
+import { isSubMinuteTf } from '../services/subMinuteAggregator';
 import { type TerminalMarketRef } from '../vela/marketMap';
 import { validateSymbolAsset, validateTimeframeForMarket } from '../validation/index';
 import {
   INITIAL_BAR_LIMIT,
   resolveTimeframeForMarket,
 } from './terminalHelpers';
-import type { FinInstrument } from '../services/financialSources';
 import type { SymbolAsset, Timeframe } from '../types/market';
 import type { useTerminalShellState } from './useTerminalShellState';
 import type { useAccountWorkspaceState } from './useAccountWorkspaceState';
@@ -29,12 +31,23 @@ export interface ChartActionsApi {
   handleSelectTimeframe: (tf: Timeframe) => void;
 }
 
+function pickDefaultFinTimeframe(inst: FinInstrument, prev: Timeframe): Timeframe {
+  if (inst.tfs.includes(prev)) return prev;
+  if (inst.tfs.includes('15m')) return '15m';
+  if (inst.tfs.includes('1h')) return '1h';
+  if (inst.tfs.includes('1d')) return '1d';
+  if (inst.tfs.includes('1Y')) return '1Y';
+  const finLabels = ALL_TIMEFRAMES.filter((item) => inst.tfs.includes(item.value));
+  return finLabels[finLabels.length - 1]?.value ?? '1d';
+}
+
 export function useChartActions(deps: ChartActionsDeps): ChartActionsApi {
   const { shell, account } = deps;
   const {
     symbol,
     market,
     timeframe,
+    finInstrument,
     candlesRef,
     setCandles,
     setSymbol,
@@ -46,6 +59,7 @@ export function useChartActions(deps: ChartActionsDeps): ChartActionsApi {
     userMutatedWorkspaceRef,
   } = shell;
   const { setReloadNonce, historyAbortRef, hasMoreHistoryRef, loadingMoreRef, historyContextKeyRef } = account;
+
   const handleLoadMoreHistory = useCallback(() => {
     const currentCandles = candlesRef.current;
     if (
@@ -56,9 +70,42 @@ export function useChartActions(deps: ChartActionsDeps): ChartActionsApi {
     ) {
       return;
     }
-    loadingMoreRef.current = true;
+
+    const oldestTimeMs = Number(currentCandles[0]!.time) * 1000 - 1;
     const requestContextKey = `${symbol}:${market}:${timeframe}`;
-    const oldestTimeMs = currentCandles[0].time * 1000 - 1;
+
+    // Non-Binance backfill (hanya untuk exchange yang mendukung beforeMs)
+    if (finInstrument) {
+      const meta = FIN_SOURCE_BY_ID[finInstrument.sourceId];
+      if (!meta || meta.group !== 'exchange' || isSubMinuteTf(timeframe)) return;
+      loadingMoreRef.current = true;
+      fetchFinCandles(finInstrument, timeframe, 300, { beforeMs: oldestTimeMs })
+        .then((older) => {
+          if (historyContextKeyRef.current !== requestContextKey) return;
+          if (older.length < 10) hasMoreHistoryRef.current = false;
+          if (older.length > 0) {
+            setCandles((prev) => {
+              if (prev.length === 0) return older.slice(-INITIAL_BAR_LIMIT);
+              const firstPrevTime = prev[0]!.time;
+              const uniqueOlder = older.filter((c) => c.time < firstPrevTime);
+              if (uniqueOlder.length === 0) return prev;
+              return [...uniqueOlder, ...prev].slice(0, INITIAL_BAR_LIMIT);
+            });
+          }
+        })
+        .catch(() => {
+          hasMoreHistoryRef.current = false;
+        })
+        .finally(() => {
+          loadingMoreRef.current = false;
+        });
+      return;
+    }
+
+    // Binance sub-minute (5s-30s) diagregasi lokal dari 1s/aggTrade; lewati request REST interval tidak valid
+    if (isSubMinuteTf(timeframe)) return;
+
+    loadingMoreRef.current = true;
     const requestController = new AbortController();
     historyAbortRef.current = requestController;
 
@@ -96,13 +143,14 @@ export function useChartActions(deps: ChartActionsDeps): ChartActionsApi {
           loadingMoreRef.current = false;
         }
       });
-  }, [symbol, timeframe, market]);
+  }, [symbol, timeframe, market, finInstrument]);
 
   const handlePrefetchTimeframe = useCallback(
     (tf: Timeframe) => {
+      if (finInstrument || isSubMinuteTf(tf)) return;
       prefetchKlines(symbol, tf, market, INITIAL_BAR_LIMIT);
     },
-    [symbol, market]
+    [symbol, market, finInstrument]
   );
 
   const handleRetryChart = useCallback(() => {
@@ -122,15 +170,13 @@ export function useChartActions(deps: ChartActionsDeps): ChartActionsApi {
     setTickSize(res.value.tickSize);
   }, []);
 
-  /** pilih aset dari sumber katalog API non-Binance. */
+  /** Pilih aset dari katalog API non-Binance mana pun. */
   const handleSelectFinInstrument = useCallback((inst: FinInstrument) => {
     userMutatedWorkspaceRef.current = true;
     setFinInstrument(inst);
     setSymbol(inst.symbol);
     setMarket('spot');
-    const finLabels = ALL_TIMEFRAMES.filter((item) => inst.tfs.includes(item.value));
-    const lastTf = finLabels[finLabels.length - 1]?.value ?? '1d';
-    setTimeframe((prev) => (finLabels.some((l) => l.value === prev) ? prev : lastTf));
+    setTimeframe((prev) => pickDefaultFinTimeframe(inst, prev));
   }, []);
 
   /** Sinkron balik dari chart Vela: user pindah simbol/timeframe di dalam engine Vela. */
@@ -140,28 +186,32 @@ export function useChartActions(deps: ChartActionsDeps): ChartActionsApi {
       setFinInstrument(inst);
       setSymbol(inst.symbol);
       setMarket('spot');
-      // Samakan timeframe dengan yang didukung instrument (ala handleSelectFinInstrument).
-      const finLabels = ALL_TIMEFRAMES.filter((item) => inst.tfs.includes(item.value));
-      const lastTf = finLabels[finLabels.length - 1]?.value ?? '1d';
-      setTimeframe((prev) => (finLabels.some((l) => l.value === prev) ? prev : lastTf));
+      setTimeframe((prev) => pickDefaultFinTimeframe(inst, ref.timeframe || prev));
       return;
     }
     userMutatedWorkspaceRef.current = true;
     setFinInstrument(null);
     setSymbol(ref.symbol);
     setMarket(ref.market);
-    setTimeframe((prev) => resolveTimeframeForMarket(prev, ref.market));
+    setTimeframe((prev) => resolveTimeframeForMarket(ref.timeframe || prev, ref.market));
   }, []);
 
   const handleSelectTimeframe = useCallback(
     (tf: Timeframe) => {
+      if (finInstrument) {
+        if (!finInstrument.tfs.includes(tf)) return;
+        userMutatedWorkspaceRef.current = true;
+        setTimeframe(tf);
+        return;
+      }
       const res = validateTimeframeForMarket(tf, market);
       if (!res.ok) return;
       userMutatedWorkspaceRef.current = true;
       setTimeframe(res.value);
     },
-    [market]
+    [market, finInstrument]
   );
+
   return {
     handleLoadMoreHistory,
     handlePrefetchTimeframe,

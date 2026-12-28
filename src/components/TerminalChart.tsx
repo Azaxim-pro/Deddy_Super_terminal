@@ -4059,14 +4059,16 @@ export const TerminalChart = memo(forwardRef<TerminalChartHandle, TerminalChartP
         ref={timeframeBarRef}
         data-capture="tf-bar"
         style={leftOverlayRatio > 0 ? { paddingLeft: `${Math.max(0, Math.min(0.8, leftOverlayRatio)) * 100}%` } : undefined}
-        className={`shrink-0 w-full bg-[#0F0F12] border-b border-white/[0.08] p-1 sm:p-1.5 flex sm:grid gap-1 sm:gap-1.5 overflow-x-auto sm:overflow-x-visible pm-no-scrollbar ${
+        className={`shrink-0 w-full bg-[#0F0F12] border-b border-white/[0.08] p-1 sm:p-1.5 flex gap-1 sm:gap-1.5 overflow-x-auto pm-no-scrollbar ${
           supportedTimeframes.length === 16
-            ? 'grid-cols-4 sm:grid-cols-8 lg:grid-cols-[repeat(16,minmax(0,1fr))]'
+            ? 'sm:grid sm:overflow-x-visible grid-cols-4 sm:grid-cols-8 lg:grid-cols-[repeat(16,minmax(0,1fr))]'
             : supportedTimeframes.length === 15
-            ? 'grid-cols-5 lg:grid-cols-[repeat(15,minmax(0,1fr))]'
+            ? 'sm:grid sm:overflow-x-visible grid-cols-5 lg:grid-cols-[repeat(15,minmax(0,1fr))]'
             : supportedTimeframes.length === 14
-            ? 'grid-cols-5 lg:grid-cols-[repeat(14,minmax(0,1fr))]'
-            : 'grid-cols-4 sm:grid-cols-7'
+            ? 'sm:grid sm:overflow-x-visible grid-cols-5 lg:grid-cols-[repeat(14,minmax(0,1fr))]'
+            : supportedTimeframes.length <= 13
+            ? 'sm:grid sm:overflow-x-visible grid-cols-4 sm:grid-cols-7 lg:flex lg:justify-start'
+            : 'sm:flex sm:overflow-x-auto'
         }`}
       >
         {supportedTimeframes.map((tf) => {
@@ -4079,7 +4081,9 @@ export const TerminalChart = memo(forwardRef<TerminalChartHandle, TerminalChartP
               onMouseEnter={() => onPrefetchTimeframe?.(tf.value)}
               onTouchStart={() => onPrefetchTimeframe?.(tf.value)}
               onClick={() => onSelectTimeframe(tf.value)}
-              className={`min-h-[34px] sm:min-h-[38px] min-w-[56px] px-3.5 sm:px-2 sm:min-w-0 sm:w-full flex items-center justify-center text-[11px] sm:text-xs font-mono font-semibold rounded-lg transition-all duration-150 ease-out active:scale-[0.97] whitespace-nowrap border ${
+              className={`min-h-[34px] sm:min-h-[38px] shrink-0 min-w-[48px] px-2.5 sm:px-2.5 flex items-center justify-center text-[11px] sm:text-xs font-mono font-semibold rounded-lg transition-all duration-150 ease-out active:scale-[0.97] whitespace-nowrap border ${
+                supportedTimeframes.length > 13 && supportedTimeframes.length <= 16 ? 'sm:min-w-0 sm:w-full' : ''
+              } ${
                 active
                   ? 'bg-[#D99B38]/18 text-[#F5C970] border-[#EAB354]/45 shadow-sm'
                   : 'bg-[#0B0B0D]/80 text-stone-400 hover:text-[#F2F0EB] hover:bg-white/[0.06] active:bg-white/[0.1] border-white/[0.06]'

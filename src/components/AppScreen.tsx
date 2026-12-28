@@ -5,6 +5,7 @@ import {
   BarChart3,
   Clock3,
   Crosshair,
+  Info,
   Layers,
   Maximize2,
   MoreHorizontal,
@@ -27,6 +28,7 @@ import { IndicatorLibraryModal } from './IndicatorLibraryModal';
 import { CandleColorModal } from './CandleColorModal';
 import { AuthAccountModal } from './AuthAccountModal';
 import { PaperTradingModal } from './PaperTradingModal';
+import { EngineInfoModal } from './EngineInfoModal';
 import { formatCompactVolume, formatPrice } from '../services/binanceApi';
 import { validateCandleColorsInput } from '../validation/index';
 import {
@@ -40,7 +42,8 @@ import {
 } from '../types/market';
 import { type PaperOrder, type PaperOrderSide } from '../types/paperTrading';
 import { type IndicatorDefinition, type IndicatorInstance } from '../indicators/types';
-import { type FinInstrument } from '../services/financialSources';
+import { FIN_SOURCE_BY_ID, type FinInstrument, type FinSourceId } from '../services/financialSources';
+import { isSubMinuteTf } from '../services/subMinuteAggregator';
 import { type LocalUser as User } from '../services/localAuth';
 import { type WatchlistRecord } from '../services/localWorkspaceDb';
 import { type DeddyOrderLine } from '../vela/deddyOverlays';
@@ -58,14 +61,15 @@ export interface AppScreenProps {
   openPaperOrdersCount: number;
   openPaperOrders: PaperOrder[];
   setIsQuickActionsOpen: Dispatch<SetStateAction<boolean>>;
-  openAssetSearch: (mode: 'assets' | 'chart') => void;
+  openAssetSearch: (mode: 'assets' | 'chart', provider?: 'binance' | 'all_fin' | FinSourceId) => void;
+  searchProvider: 'binance' | 'all_fin' | FinSourceId;
   symbol: string;
   finInstrument: FinInstrument | null;
   setFinInstrument: Dispatch<SetStateAction<FinInstrument | null>>;
   market: MarketType;
   handleToggleCurrentWatchlist: () => Promise<void>;
   isCurrentInWatchlist: boolean;
-  setAssetHomeView: Dispatch<SetStateAction<'all' | 'ranking' | 'favorites'>>;
+  setAssetHomeView: Dispatch<SetStateAction<'all' | 'ranking' | 'providers' | 'favorites'>>;
   favoriteTargets: FavoriteAssetTarget[];
   currentPrice: number;
   activeTicker: LiveTicker | null;
@@ -104,7 +108,7 @@ export interface AppScreenProps {
   handleRetryChart: () => void;
   handleToggleFavoriteAsset: (targetSym: string, targetMkt: MarketType) => Promise<void>;
   handleSelectAsset: (asset: SymbolAsset) => void;
-  assetHomeView: 'all' | 'ranking' | 'favorites';
+  assetHomeView: 'all' | 'ranking' | 'providers' | 'favorites';
   authLoading: boolean;
   localDbRuntimeStatus: {
     configured: boolean;
@@ -125,6 +129,8 @@ export interface AppScreenProps {
     auditDetails?: string
   ) => void;
   isQuickActionsOpen: boolean;
+  isEngineInfoOpen: boolean;
+  setIsEngineInfoOpen: Dispatch<SetStateAction<boolean>>;
   isSearchOpen: boolean;
   setIsSearchOpen: Dispatch<SetStateAction<boolean>>;
   searchMode: 'assets' | 'chart';
@@ -190,6 +196,7 @@ export function AppScreen(props: AppScreenProps) {
     openPaperOrders,
     setIsQuickActionsOpen,
     openAssetSearch,
+    searchProvider,
     symbol,
     finInstrument,
     setFinInstrument,
@@ -244,6 +251,8 @@ export function AppScreen(props: AppScreenProps) {
     paperLivePrices,
     handleUpdatePaperBalance,
     isQuickActionsOpen,
+    isEngineInfoOpen,
+    setIsEngineInfoOpen,
     isSearchOpen,
     setIsSearchOpen,
     searchMode,
@@ -355,7 +364,7 @@ export function AppScreen(props: AppScreenProps) {
                 // kosong tanpa pengelompokan; hasil menyertakan nama penyedia.
                 openAssetSearch('chart');
               }}
-              title="Ganti aset – cari dari 17 penyedia data terhubung, langsung di Chart"
+              title="Ganti aset – cari dari seluruh 21 API publik tanpa key"
               aria-label="Cari aset untuk chart"
               className="min-h-[40px] flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#0B0B0D] hover:bg-white/[0.07] active:bg-white/[0.1] border border-white/[0.1] transition-colors shrink-0"
             >
@@ -484,7 +493,17 @@ export function AppScreen(props: AppScreenProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-7 sm:flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+          <div className="grid grid-cols-8 sm:flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsEngineInfoOpen(true)}
+              title="Info Engine, Tukar Vela ↔ Klasik & Status 21 API Publik"
+              aria-label="Info Engine & API"
+              className="h-10 sm:w-10 flex items-center justify-center rounded-xl bg-[#0B0B0D] hover:bg-white/[0.08] active:bg-white/[0.12] border border-[#EAB354]/30 text-[#F5C970] transition-colors"
+            >
+              <Info className="w-4 h-4 shrink-0" />
+            </button>
+
             <button
               type="button"
               onClick={() =>
@@ -492,7 +511,7 @@ export function AppScreen(props: AppScreenProps) {
               }
               title={
                 chartEngine === 'vela'
-                  ? 'Engine: Vela™ (70+ indikator, alat menggambar lengkap, Binance/Coinbase/Hyperliquid). Klik untuk chart Klasik.'
+                  ? 'Engine: Vela™ (70+ indikator, alat menggambar lengkap, 21 API publik). Klik untuk chart Klasik.'
                   : 'Engine: Klasik (overlay order & struktur pasar). Klik untuk Vela™ Engine.'
               }
               aria-label={`Engine chart: ${chartEngine === 'vela' ? 'Vela' : 'Klasik'}`}
@@ -655,9 +674,22 @@ export function AppScreen(props: AppScreenProps) {
                 supportedTimeframes={supportedTimeframes}
                 candles={candles}
                 candlesContextKey={candlesContextKey}
-                ohlcvLabel={finInstrument
-                  ? `OHLCVs${finInstrument.seriesKind === 'close' ? ' · referensi harian' : ''}`
-                  : undefined}
+                ohlcvLabel={(() => {
+                  const isAgg =
+                    isSubMinuteTf(timeframe) &&
+                    !(finInstrument?.sourceId === 'gate' && timeframe === '10s');
+                  if (finInstrument) {
+                    const meta = FIN_SOURCE_BY_ID[finInstrument.sourceId];
+                    const parts = [meta?.label ?? finInstrument.sourceId];
+                    if (finInstrument.seriesKind === 'close') parts.push('Referensi');
+                    else if (meta?.volumeType === 'tick_count') parts.push('Vol: Tick');
+                    else if (meta?.volumeType === 'none') parts.push('Tanpa Vol');
+                    if (isAgg) parts.push('Agregasi');
+                    return parts.join(' · ');
+                  }
+                  if (isAgg) return `Binance ${market === 'futures' ? 'Perp' : 'Spot'} · Agregasi ${timeframe}`;
+                  return undefined;
+                })()}
                 pricePrecision={pricePrecision}
                 tickSize={tickSize}
                 loading={loading}
@@ -684,7 +716,7 @@ export function AppScreen(props: AppScreenProps) {
           favorites={favoriteTargets}
           onToggleFavorite={handleToggleFavoriteAsset}
           onSelectAsset={(asset) => { handleSelectAsset(asset); navigateMainScreen('chart'); }}
-          onOpenSearch={() => openAssetSearch('assets')}
+          onOpenSearch={(provider) => openAssetSearch('assets', provider)}
           initialView={assetHomeView}
         />
       )}
@@ -725,11 +757,27 @@ export function AppScreen(props: AppScreenProps) {
           currentSymbol={symbol}
           currentMarket={market}
           currentTimeframe={timeframe}
+          initialProvider={searchProvider}
           searchMode={searchMode}
           favoriteAssets={favoriteTargets}
           onToggleFavorite={handleToggleFavoriteAsset}
           onSelectAsset={(asset) => { handleSelectAsset(asset); navigateMainScreen('chart'); }}
           onSelectFinInstrument={(inst) => { handleSelectFinInstrument(inst); navigateMainScreen('chart'); }}
+        />
+      )}
+
+      {isEngineInfoOpen && (
+        <EngineInfoModal
+          isOpen={isEngineInfoOpen}
+          onClose={() => setIsEngineInfoOpen(false)}
+          chartEngine={chartEngine}
+          onSwapEngine={(next) => setChartEngine(next)}
+          symbol={symbol}
+          market={market}
+          timeframe={timeframe}
+          finInstrument={finInstrument}
+          streamStatus={streamStatus}
+          onOpenProviderSearch={(provider) => openAssetSearch('chart', provider)}
         />
       )}
 

@@ -44,6 +44,15 @@ export default {
 
     const resolved = resolveFinancialProxyRequest(request.url);
     if (!resolved.ok) {
+      if (resolved.localOnly) {
+        return Response.json(resolved.localOnly, {
+          status: resolved.status,
+          headers: {
+            'Cache-Control': 'no-store',
+            'X-Data-Provider': resolved.localOnly.provider,
+          },
+        });
+      }
       return Response.json(
         { provider: 'financial', error: resolved.error },
         { status: resolved.status, headers: { 'Cache-Control': 'no-store' } },

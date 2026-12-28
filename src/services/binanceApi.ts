@@ -150,6 +150,43 @@ function isHostHealthy(hostKey: string): boolean {
 
 export const ALL_TIMEFRAMES: { value: Timeframe; label: string }[] = [
   { value: '1s', label: '1s' },
+  { value: '5s', label: '5s' },
+  { value: '10s', label: '10s' },
+  { value: '15s', label: '15s' },
+  { value: '30s', label: '30s' },
+  { value: '1m', label: '1m' },
+  { value: '2m', label: '2m' },
+  { value: '3m', label: '3m' },
+  { value: '5m', label: '5m' },
+  { value: '10m', label: '10m' },
+  { value: '15m', label: '15m' },
+  { value: '30m', label: '30m' },
+  { value: '1h', label: '1h' },
+  { value: '90m', label: '90m' },
+  { value: '2h', label: '2h' },
+  { value: '3h', label: '3h' },
+  { value: '4h', label: '4h' },
+  { value: '6h', label: '6h' },
+  { value: '8h', label: '8h' },
+  { value: '12h', label: '12h' },
+  { value: '1d', label: '1D' },
+  { value: '2d', label: '2D' },
+  { value: '3d', label: '3D' },
+  { value: '5d', label: '5D' },
+  { value: '1w', label: '1W' },
+  { value: '14d', label: '14D' },
+  { value: '15d', label: '15D' },
+  { value: '1M', label: '1M' },
+  { value: '3M', label: '3M' },
+  { value: '1Y', label: '1Y' },
+];
+
+export const BINANCE_SPOT_TIMEFRAMES: { value: Timeframe; label: string }[] = [
+  { value: '1s', label: '1s' },
+  { value: '5s', label: '5s' },
+  { value: '10s', label: '10s' },
+  { value: '15s', label: '15s' },
+  { value: '30s', label: '30s' },
   { value: '1m', label: '1m' },
   { value: '3m', label: '3m' },
   { value: '5m', label: '5m' },
@@ -168,29 +205,43 @@ export const ALL_TIMEFRAMES: { value: Timeframe; label: string }[] = [
 ];
 
 export const FUTURES_TIMEFRAMES: { value: Timeframe; label: string }[] =
-  ALL_TIMEFRAMES.filter((item) => item.value !== '1s');
+  BINANCE_SPOT_TIMEFRAMES.filter((item) => item.value !== '1s');
 
 export function getSupportedTimeframes(market: MarketType): { value: Timeframe; label: string }[] {
-  return market === 'futures' ? FUTURES_TIMEFRAMES : ALL_TIMEFRAMES;
+  return market === 'futures' ? FUTURES_TIMEFRAMES : BINANCE_SPOT_TIMEFRAMES;
 }
 
 export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
   '1s': 1,
+  '5s': 5,
+  '10s': 10,
+  '15s': 15,
+  '30s': 30,
   '1m': 60,
+  '2m': 120,
   '3m': 180,
   '5m': 300,
+  '10m': 600,
   '15m': 900,
   '30m': 1800,
   '1h': 3600,
+  '90m': 5400,
   '2h': 7200,
+  '3h': 10_800,
   '4h': 14_400,
   '6h': 21_600,
   '8h': 28_800,
   '12h': 43_200,
   '1d': 86_400,
+  '2d': 172_800,
   '3d': 259_200,
+  '5d': 432_000,
   '1w': 604_800,
+  '14d': 1_209_600,
+  '15d': 1_296_000,
   '1M': 2_592_000,
+  '3M': 7_776_000,
+  '1Y': 31_536_000,
 };
 
 interface CompactExchangeSymbol {

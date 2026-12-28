@@ -15,13 +15,20 @@ import {
   subscribeMarketStream,
 } from '../services/binanceApi';
 import { fetchFinCandles, fetchFinQuote } from '../services/financialAdapters';
+import { FIN_SOURCE_BY_ID } from '../services/financialSources';
+import {
+  LiveSubMinuteBucketBuilder,
+  SUB_MINUTE_SECONDS,
+  aggregateCandlesToSeconds,
+  isSubMinuteTf,
+} from '../services/subMinuteAggregator';
 import { getPaperAssetKey } from '../services/paperTradingEngine';
 import {
   CORE_PREFETCH_TFS,
   INITIAL_BAR_LIMIT,
   capCandlesLength,
 } from './terminalHelpers';
-import type { Candle, LiveTicker } from '../types/market';
+import type { Candle, LiveTicker, Timeframe } from '../types/market';
 import type { useTerminalShellState } from './useTerminalShellState';
 import type { usePaperTradingState } from './usePaperTradingState';
 import type { useAccountWorkspaceState } from './useAccountWorkspaceState';
@@ -93,14 +100,31 @@ export function useMarketData(deps: MarketDataDeps): void {
         setTicker(null);
       }
     }
+    const isAggSubMinute = isSubMinuteTf(timeframe);
+    const aggBucketSec = isAggSubMinute ? SUB_MINUTE_SECONDS[timeframe] : 0;
+    const binanceRestTf: Timeframe = isAggSubMinute
+      ? market === 'futures'
+        ? '1m'
+        : '1s'
+      : timeframe;
+    const subMinBuilder = isAggSubMinute
+      ? new LiveSubMinuteBucketBuilder(aggBucketSec, {
+          provider: 'binance',
+          venue: market,
+          maxBars: INITIAL_BAR_LIMIT,
+        })
+      : null;
+
     const currentContextKey = `${symbol}:${market}:${timeframe}`;
     const freshCachedCandles =
-      reloadNonce === 0 ? getCachedKlines(symbol, timeframe, market, INITIAL_BAR_LIMIT) : null;
+      !isAggSubMinute && reloadNonce === 0
+        ? getCachedKlines(symbol, binanceRestTf, market, INITIAL_BAR_LIMIT)
+        : null;
     const staleFallbackCandles =
-      freshCachedCandles && freshCachedCandles.length > 0
-        ? null
-        : getStaleCachedKlines(symbol, timeframe, market, INITIAL_BAR_LIMIT) ??
-          getBackupCandles(symbol, timeframe, market);
+      !isAggSubMinute && (!freshCachedCandles || freshCachedCandles.length === 0)
+        ? getStaleCachedKlines(symbol, binanceRestTf, market, INITIAL_BAR_LIMIT) ??
+          getBackupCandles(symbol, binanceRestTf, market)
+        : null;
     const seedCandles = freshCachedCandles ?? staleFallbackCandles;
 
     setLiveVerifiedContextKey('');
@@ -147,8 +171,8 @@ export function useMarketData(deps: MarketDataDeps): void {
     };
     armLowDataWatchdog();
 
-    if (!hasCandlesInCtx) {
-      void loadIdbKlinesFallback(symbol, timeframe, market).then((idbCandles) => {
+    if (!hasCandlesInCtx && !isAggSubMinute) {
+      void loadIdbKlinesFallback(symbol, binanceRestTf, market).then((idbCandles) => {
         if (cancelled || hasCandlesInCtx || !idbCandles || idbCandles.length === 0) return;
         hasCandlesInCtx = true;
         const cappedIdb = capCandlesLength(idbCandles);
@@ -161,17 +185,20 @@ export function useMarketData(deps: MarketDataDeps): void {
       });
     }
 
-    const fetchFreshCandles = freshCachedCandles
-      ? fetchKlines(symbol, timeframe, market, 50, undefined, true, controller.signal)
-      : fetchKlines(
-          symbol,
-          timeframe,
-          market,
-          INITIAL_BAR_LIMIT,
-          undefined,
-          reloadNonce > 0,
-          controller.signal
-        );
+    const fetchFreshCandles =
+      isAggSubMinute && market === 'futures'
+        ? Promise.resolve<Candle[]>([])
+        : freshCachedCandles
+          ? fetchKlines(symbol, binanceRestTf, market, 50, undefined, true, controller.signal)
+          : fetchKlines(
+              symbol,
+              binanceRestTf,
+              market,
+              INITIAL_BAR_LIMIT,
+              undefined,
+              reloadNonce > 0,
+              controller.signal
+            );
 
     Promise.allSettled([
       fetchSymbolMeta(symbol, market, controller.signal),
@@ -201,7 +228,15 @@ export function useMarketData(deps: MarketDataDeps): void {
         return;
       }
 
-      const fetched = klinesRes.value;
+      const rawFetched = klinesRes.value;
+      const fetched =
+        isAggSubMinute && market === 'spot'
+          ? aggregateCandlesToSeconds(rawFetched, aggBucketSec, {
+              provider: 'binance',
+              venue: 'spot',
+              volumeType: 'base_trade',
+            })
+          : rawFetched;
       const mergedCandles = (() => {
         if (!freshCachedCandles || fetched.length === 0) return capCandlesLength(fetched);
         const firstFreshTime = fetched[0].time;
@@ -223,6 +258,12 @@ export function useMarketData(deps: MarketDataDeps): void {
       setPricePrecision(refinedMeta.pricePrecision);
       setTickSize(refinedMeta.tickSize);
       setCandles((prev) => {
+        if (isAggSubMinute) {
+          if (mergedCandles.length === 0) return prev;
+          const lastMergedTime = mergedCandles[mergedCandles.length - 1].time;
+          const newerLiveBars = prev.filter((c) => c.time > lastMergedTime);
+          return capCandlesLength(newerLiveBars.length > 0 ? [...mergedCandles, ...newerLiveBars] : mergedCandles);
+        }
         if (!freshCachedCandles || prev.length === 0 || mergedCandles.length === 0) {
           return mergedCandles;
         }
@@ -374,7 +415,7 @@ export function useMarketData(deps: MarketDataDeps): void {
             }
           }
 
-          if (tradePatch) {
+          if (tradePatch && !isAggSubMinute) {
             const last = next[next.length - 1];
             const lastCloseMs = last.closeTimeMs ?? (Number(last.time) + tfSec) * 1000;
             if (tradePatch.timeMs >= lastCloseMs) {
@@ -436,11 +477,18 @@ export function useMarketData(deps: MarketDataDeps): void {
           paperPriceUpdatedAtRef.current[getPaperAssetKey(symbol, market)] = Date.now();
           setLiveVerifiedContextKey(currentContextKey);
           // Backfill full 1000-bar history now that live stream connectivity succeeded.
-          // A silent failure here used to leave the chart with a single live bar, so
-          // retry a few times before the low-data watchdog takes over.
+          // For sub-minute aggregated intervals, skip raw Binance interval requests.
           const runHistoryBackfill = (attemptNo: number) => {
-            fetchKlines(symbol, timeframe, market, INITIAL_BAR_LIMIT, undefined, true, controller.signal)
-              .then((fullBars) => {
+            if (isAggSubMinute && market === 'futures') return;
+            fetchKlines(symbol, binanceRestTf, market, INITIAL_BAR_LIMIT, undefined, true, controller.signal)
+              .then((rawFullBars) => {
+                const fullBars = isAggSubMinute
+                  ? aggregateCandlesToSeconds(rawFullBars, aggBucketSec, {
+                      provider: 'binance',
+                      venue: market,
+                      volumeType: 'base_trade',
+                    })
+                  : rawFullBars;
                 if (cancelled || controller.signal.aborted || fullBars.length === 0) return;
                 if (fullBars.length >= 50) {
                   historyFetchSettledWithBars = true;
@@ -605,20 +653,65 @@ export function useMarketData(deps: MarketDataDeps): void {
       }
     };
 
-    const unsubscribe = subscribeMarketStream(symbol, timeframe, market, {
+    const unsubscribe = subscribeMarketStream(symbol, binanceRestTf, market, {
       onCandle: (liveCandle, isClosed, eventTimeMs = Date.now()) => {
         if (cancelled) return;
+        if (subMinBuilder) {
+          // For sub-minute aggregated intervals, do not overwrite buckets with raw 1s/1m kline frames.
+          if (binanceRestTf === '1s') {
+            const aggBar = subMinBuilder.push({
+              timeMs: Number(liveCandle.time) * 1000,
+              price: liveCandle.close,
+              volume: 0,
+              kind: 'trade',
+            });
+            if (aggBar) {
+              pendingCandle = { candle: aggBar, isClosed: false, eventTimeMs };
+              scheduleLiveFlush();
+            }
+          }
+          return;
+        }
         pendingCandle = { candle: liveCandle, isClosed, eventTimeMs };
         scheduleLiveFlush();
       },
       onCandlesSync: (recentBars, savedAtMs = Date.now()) => {
         if (cancelled || recentBars.length === 0) return;
+        if (isAggSubMinute) {
+          if (binanceRestTf === '1s') {
+            const aggBars = aggregateCandlesToSeconds(recentBars, aggBucketSec, {
+              provider: 'binance',
+              venue: market,
+              volumeType: 'base_trade',
+            });
+            if (aggBars.length > 0) {
+              pendingSyncBars = { bars: aggBars, savedAtMs };
+              scheduleLiveFlush();
+            }
+          }
+          return;
+        }
         pendingSyncBars = { bars: recentBars, savedAtMs };
         scheduleLiveFlush();
       },
       onTradePrice: (price, tradeTimeMs, qty = 0, eventTimeMs = Date.now()) => {
         if (cancelled) return;
         const safeQty = Number.isFinite(qty) && qty > 0 ? qty : 0;
+        if (subMinBuilder) {
+          const aggBar = subMinBuilder.push({
+            timeMs: tradeTimeMs,
+            price,
+            volume: safeQty,
+            quoteVolume: price * safeQty,
+            kind: 'trade',
+          });
+          if (aggBar) {
+            pendingCandle = { candle: aggBar, isClosed: false, eventTimeMs };
+            if (!hasCandlesInCtx) {
+              setCandlesContextKey(currentContextKey);
+            }
+          }
+        }
         // Accumulate deltas so coalescing multiple trades per flush keeps volume exact.
         pendingTrade = {
           price,
@@ -675,21 +768,31 @@ export function useMarketData(deps: MarketDataDeps): void {
     };
   }, [symbol, market, timeframe, reloadNonce]);
 
-  // loader + poller untuk aset dari sumber katalog API non-Binance.
-  // Polling (bukan WebSocket) sesuai batas rate limit per penyedia; hasil
-  // quote dianggap verified karena memang berasal dari sumber resminya.
+  // Loader + poller jujur untuk seluruh penyedia katalog API non-Binance.
   useEffect(() => {
     const inst = finInstrument;
     if (!inst) return;
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let candlePollTimer: ReturnType<typeof setTimeout> | null = null;
     const contextKey = `${inst.symbol}:spot:${timeframe}`;
+    const sourceMeta = FIN_SOURCE_BY_ID[inst.sourceId];
     setLiveVerifiedContextKey('');
     setLiveVerifiedTickerKey('');
     setError(null);
     setLoading(true);
     setCandles([]);
     setCandlesContextKey('');
+    setStreamStatus('connecting');
+
+    if (inst.sourceId === 'dukascopy') {
+      setLoading(false);
+      setStreamStatus('error');
+      setError(
+        `${sourceMeta?.label ?? 'Dukascopy'}: downloader CLI lokal (dukascopy-node), bukan REST API publik. Gunakan biquote untuk XAUUSD/FX live atau Frankfurter/BoC untuk referensi harian.`,
+      );
+      return;
+    }
 
     const applyQuote = (price: number, changePctHint?: number) => {
       if (cancelled || !Number.isFinite(price) || price <= 0) return;
@@ -718,45 +821,89 @@ export function useMarketData(deps: MarketDataDeps): void {
       setLiveVerifiedContextKey(contextKey);
     };
 
-    const loadCandles = async () => {
+    const loadCandles = async (isRefresh = false) => {
       try {
-        const list = await fetchFinCandles(inst, timeframe, 400);
+        const list = await fetchFinCandles(inst, timeframe, isRefresh ? 120 : 400);
         if (cancelled) return;
-        if (list.length === 0) throw new Error('Sumber tidak mengembalikan candle untuk timeframe ini.');
-        const capped = capCandlesLength(list);
-        setCandles(capped);
-        setCandlesContextKey(contextKey);
-        const refined = inferPrecisionFromCandles(capped);
-        setPricePrecision((prevPrecision) => Math.max(prevPrecision, refined.pricePrecision));
-        setLoading(false);
+        if (list.length === 0) {
+          if (!isRefresh) throw new Error('Sumber tidak mengembalikan candle untuk timeframe ini.');
+          return;
+        }
+        if (isRefresh) {
+          setCandles((prev) => {
+            if (prev.length === 0) return capCandlesLength(list);
+            const firstNewTime = list[0]!.time;
+            let cut = prev.length;
+            while (cut > 0 && prev[cut - 1]!.time >= firstNewTime) cut -= 1;
+            return capCandlesLength([...prev.slice(0, cut), ...list]);
+          });
+        } else {
+          const capped = capCandlesLength(list);
+          setCandles(capped);
+          setCandlesContextKey(contextKey);
+          const refined = inferPrecisionFromCandles(capped);
+          setPricePrecision((prevPrecision) => Math.max(prevPrecision, refined.pricePrecision));
+          setLoading(false);
+        }
         setError(null);
-        const lastClose = capped[capped.length - 1]?.close;
+        setStreamStatus('live');
+        const lastClose = list[list.length - 1]?.close;
         if (Number.isFinite(lastClose)) applyQuote(lastClose as number);
       } catch (err) {
         if (cancelled) return;
-        setLoading(false);
-        setCandles([]);
-        setCandlesContextKey('');
-        setError(`Gagal memuat data ${inst.symbol}: ${(err as Error).message}`);
+        if (!isRefresh) {
+          setLoading(false);
+          setCandles([]);
+          setCandlesContextKey('');
+          setStreamStatus('error');
+          setError(`Gagal memuat data ${inst.symbol}: ${(err as Error).message}`);
+        }
       }
     };
 
-    void loadCandles();
-    const poll = async () => {
+    void loadCandles(false);
+
+    const candleRefreshMs =
+      isSubMinuteTf(timeframe) || timeframe === '1s'
+        ? 5_000
+        : inst.seriesKind === 'close'
+          ? 60_000
+          : sourceMeta?.group === 'dex' || inst.sourceId === 'yahoo'
+            ? 30_000
+            : 15_000;
+
+    const scheduleCandleRefresh = () => {
+      if (cancelled) return;
+      candlePollTimer = setTimeout(() => {
+        void loadCandles(true).finally(() => scheduleCandleRefresh());
+      }, candleRefreshMs);
+    };
+    scheduleCandleRefresh();
+
+    const pollQuote = async () => {
       if (cancelled) return;
       try {
         const q = await fetchFinQuote(inst);
         applyQuote(q.price, q.changePct);
-      } catch { /* poll berikutnya mencoba lagi; state terakhir dipertahankan */ }
-      finally {
-        if (!cancelled) pollTimer = setTimeout(poll, inst.seriesKind === 'close' ? 60_000 : 10_000);
+        if (!cancelled) setStreamStatus('live');
+      } catch {
+        // Sumber tanpa quote endpoint (mis. DEX/World Bank) tetap diperbarui oleh poll candle.
+      } finally {
+        if (!cancelled) pollTimer = setTimeout(pollQuote, inst.seriesKind === 'close' ? 60_000 : 12_000);
       }
     };
-    pollTimer = setTimeout(poll, 1_500);
+    if (
+      inst.sourceId !== 'geckoterminal' &&
+      inst.sourceId !== 'dexpaprika' &&
+      inst.sourceId !== 'worldbank'
+    ) {
+      pollTimer = setTimeout(pollQuote, 2_500);
+    }
 
     return () => {
       cancelled = true;
       if (pollTimer) clearTimeout(pollTimer);
+      if (candlePollTimer) clearTimeout(candlePollTimer);
     };
-  }, [finInstrument, timeframe]);
+  }, [finInstrument, timeframe, reloadNonce]);
 }

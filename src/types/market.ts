@@ -4,21 +4,38 @@ export type MarketType = 'spot' | 'futures';
 
 export type Timeframe =
   | '1s'
+  | '5s'
+  | '10s'
+  | '15s'
+  | '30s'
   | '1m'
+  | '2m'
   | '3m'
   | '5m'
+  | '10m'
   | '15m'
   | '30m'
   | '1h'
+  | '90m'
   | '2h'
+  | '3h'
   | '4h'
   | '6h'
   | '8h'
   | '12h'
   | '1d'
+  | '2d'
   | '3d'
+  | '5d'
   | '1w'
-  | '1M';
+  | '14d'
+  | '15d'
+  | '1M'
+  | '3M'
+  | '1Y';
+
+/** Canonical volume semantics recommended by the public API audit report. */
+export type VolumeType = 'base_trade' | 'quote_trade' | 'tick_count' | 'none';
 
 export interface Candle {
   time: UTCTimestamp;
@@ -31,6 +48,14 @@ export interface Candle {
   /** Provenance of volume. Tick volume is activity count, not traded units. */
   volumeKind?: 'trade' | 'tick' | 'none';
   closeTimeMs?: number;
+  /** Extended canonical MarketBar provenance (optional for backwards compatibility). */
+  provider?: string;
+  venue?: string;
+  volumeType?: VolumeType;
+  isClosed?: boolean;
+  synthetic?: boolean;
+  sourceTs?: number;
+  receiveTs?: number;
 }
 
 export interface SymbolAsset {

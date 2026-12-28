@@ -28,6 +28,13 @@ import {
 } from '../services/binanceApi';
 import type { MarketType, SymbolAsset } from '../types/market';
 
+import {
+  BINANCE_OVERVIEW_META,
+  FIN_SOURCES,
+  GROUP_LABELS,
+  type FinSourceId,
+} from '../services/financialSources';
+
 export interface FavoriteAssetTarget {
   symbol: string;
   market: MarketType;
@@ -38,12 +45,12 @@ interface AssetHomeScreenProps {
   onToggleFavorite: (symbol: string, market: MarketType) => Promise<void> | void;
   onSelectAsset: (asset: SymbolAsset) => void;
   /** gerbang SATU-SATUNYA pencarian aset global. */
-  onOpenSearch: () => void;
+  onOpenSearch: (provider?: 'binance' | 'all_fin' | FinSourceId) => void;
   /** tampilan awal (mis. dibuka dari tombol Favorit di chart). */
   initialView?: AssetView;
 }
 
-type AssetView = 'all' | 'ranking' | 'favorites';
+type AssetView = 'all' | 'ranking' | 'providers' | 'favorites';
 type MarketFilter = 'all' | MarketType;
 
 const CATEGORY_TONES: Record<string, string> = {
@@ -263,17 +270,18 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
         <button
           type="button"
           className="pm-asset-search pm-asset-search-gate"
-          onClick={onOpenSearch}
+          onClick={() => onOpenSearch('binance')}
           aria-label="Buka pencarian aset global"
         >
           <Search size={17} />
-          <span className="pm-asset-search-gate-label">Cari aset – BTC, SOL, PAXG, TSLA…</span>
+          <span className="pm-asset-search-gate-label">Cari aset dari 21 API publik – BTC, XAUUSD, AAPL, USDIDR…</span>
           <span className="pm-asset-search-gate-hint">Buka</span>
         </button>
         <div className="pm-asset-view-tabs" role="tablist" aria-label="Tampilan aset">
           {([
             ['all', 'Semua aset'],
             ['ranking', 'Ranking jenis'],
+            ['providers', 'Direktori API (21)'],
             ['favorites', `Favorit (${favorites.length})`],
           ] as const).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={view === id} className={view === id ? 'active' : ''} onClick={() => setView(id)}>{label}</button>
@@ -309,6 +317,54 @@ export const AssetHomeScreen: React.FC<AssetHomeScreenProps> = ({
           </div>
           <span className="pm-updated-label"><Database size={12} /> {updateLabel}</span>
         </div>
+
+        {view === 'providers' && (
+          <section className="pm-rank-section">
+            <div className="pm-section-title">
+              <div>
+                <span>TANPA API KEY</span>
+                <h2>Direktori 21 API Publik</h2>
+              </div>
+              <Database size={17} />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenSearch('binance')}
+                className="text-left p-3 rounded-xl bg-[#121215] border border-white/[0.08] hover:border-[#EAB354]/40 transition-colors space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[#F2F0EB]">{BINANCE_OVERVIEW_META.label}</span>
+                  <span className="text-[11px] font-mono text-[#EAB354]">Utama</span>
+                </div>
+                <div className="text-[11px] text-stone-400">
+                  {BINANCE_OVERVIEW_META.accessLabel} · {BINANCE_OVERVIEW_META.nativeTimeframes.length} TF native + 5s–30s
+                </div>
+                <div className="text-[11px] text-stone-500 line-clamp-2">{BINANCE_OVERVIEW_META.caveat}</div>
+              </button>
+              {FIN_SOURCES.filter((s) => s.inPdfReport).map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  onClick={() => onOpenSearch(src.id)}
+                  className="text-left p-3 rounded-xl bg-[#121215] border border-white/[0.08] hover:border-[#EAB354]/40 transition-colors space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-[#F2F0EB] flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: src.badge }} aria-hidden="true" />
+                      <span className="truncate">{src.label}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-stone-400 shrink-0">{GROUP_LABELS[src.group].split(' ')[0]}</span>
+                  </div>
+                  <div className="text-[11px] text-stone-400">
+                    {src.accessLabel} · {src.nativeTimeframes.length} TF{src.supportsSubMinuteAgg ? ' + 5s–30s' : ''}
+                  </div>
+                  <div className="text-[11px] text-stone-500 line-clamp-2">{src.caveat}</div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {view === 'ranking' && (
           <section className="pm-rank-section">

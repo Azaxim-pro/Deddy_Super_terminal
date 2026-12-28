@@ -108,10 +108,13 @@ export default function App() {
     isAccountOpen,
     setIsAccountOpen,
     isQuickActionsOpen,
+    isEngineInfoOpen,
+    setIsEngineInfoOpen,
     isSearchOpen,
     setIsSearchOpen,
     isTradeWorkspaceOpen,
     searchMode,
+    searchProvider,
     setFinInstrument,
     screenTransition,
     editingIndicatorId,
@@ -220,6 +223,7 @@ export default function App() {
       openPaperOrders={openPaperOrders}
       setIsQuickActionsOpen={setIsQuickActionsOpen}
       openAssetSearch={openAssetSearch}
+      searchProvider={searchProvider}
       symbol={symbol}
       finInstrument={finInstrument}
       setFinInstrument={setFinInstrument}
@@ -276,6 +280,8 @@ export default function App() {
       paperLivePrices={paperLivePrices}
       handleUpdatePaperBalance={handleUpdatePaperBalance}
       isQuickActionsOpen={isQuickActionsOpen}
+      isEngineInfoOpen={isEngineInfoOpen}
+      setIsEngineInfoOpen={setIsEngineInfoOpen}
       isSearchOpen={isSearchOpen}
       setIsSearchOpen={setIsSearchOpen}
       searchMode={searchMode}
